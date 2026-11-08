@@ -209,10 +209,11 @@ def main() -> int:
         if vm.status != "RUNNING":
             raise RuntimeError("Start the selected VM before attempting GPU checks.")
         # IAP tunnel means the CLI does not need direct public inbound SSH.
-        command = "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader && free -h && curl -fsS --max-time 3 http://127.0.0.1:8080/healthz || true"
+        command = "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader && free -h && (curl -fsS --max-time 3 http://127.0.0.1:8080/healthz || echo 'JoshBox wrapper not ready')"
         print("Probing GPU, RAM and local wrapper health over IAP SSH (read-only).")
-        call(["compute", "ssh", vm.name, "--project", project, "--zone", args.zone,
-              "--tunnel-through-iap", "--command", command], timeout=120)
+        result = call(["compute", "ssh", vm.name, "--project", project, "--zone", args.zone,
+                       "--tunnel-through-iap", "--command", command], timeout=120)
+        print(result or "No output received.")
     return 0
 
 
