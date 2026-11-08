@@ -67,7 +67,7 @@ The backend checks workflow node registry and loader choices through ComfyUI's `
 
 ### Muse/Milo files to reconcile on the GPU
 
-The latest provided notes report a 20 GB diffusion model, 2.7 GB video VAE, 578 MB audio VAE, a 15 GB Qwen encoder, three 1.9 GB turbo LoRAs, and two 126 MB POV LoRAs. **These sizes alone do not prove their model family, node compatibility, or exact filenames.** Check `/object_info`, the ComfyUI model folders, and API graph links before adding entries. **M3_V1 is still gated** and should stay marked unavailable until legitimately accessible and installed.
+The latest provided notes report a 20 GB diffusion model, 2.7 GB video VAE, 578 MB audio VAE, a 15 GB Qwen encoder, three 1.9 GB turbo LoRAs, and two 126 MB POV LoRAs. **These sizes alone do not prove their model family, node compatibility, or exact filenames.** Check `/object_info`, the ComfyUI model folders, and API graph links before adding entries. **M3_V1 was reportedly integrated by CommandCode on the laptop for JoshBox Fast mode only.** That local integration does not prove its weights or workflow are installed on a Google Cloud/Vast GPU. For each provider, advertise Fast as ready only when the corresponding installed files and exported workflow pass capability checks. Do not silently map Quality to M3_V1 or overwrite its existing workflow.
 
 A useful initial set after verifying files is: H3 Quality, H3 Turbo (with its required fixed turbo LoRA), H3 POV, and a quality version of any actually working LTX workflow. No arbitrary GPU downloads or model installation are triggered by the UI.
 
