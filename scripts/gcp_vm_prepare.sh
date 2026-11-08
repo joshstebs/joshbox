@@ -60,7 +60,13 @@ EOF
   log "Created an owner-only wrapper token; it was not displayed."
 else
   chmod 600 "$ENV_FILE"
-  log "Preserving existing wrapper token and workflow environment."
+  # Cloudflare Tunnel connects over loopback; never expose the authenticated wrapper on a public VM interface.
+  if grep -q '^JOSHBOX_BIND_HOST=' "$ENV_FILE"; then
+    sed -i 's/^JOSHBOX_BIND_HOST=.*/JOSHBOX_BIND_HOST=127.0.0.1/' "$ENV_FILE"
+  else
+    printf 'JOSHBOX_BIND_HOST=127.0.0.1\\n' >> "$ENV_FILE"
+  fi
+  log "Preserving existing wrapper token and workflow environment (loopback binding enforced)."
 fi
 
 if [[ ! -x "$APP_PYTHON" ]]; then
