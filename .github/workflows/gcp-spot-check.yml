@@ -5,11 +5,17 @@ on:
       - feature/gcp-spot-mobile-test
     paths:
       - scripts/gcp_spot.py
+      - scripts/gcp_vm_prepare.sh
+      - scripts/gcp_tunnel_service.sh
+      - vast/start_vast.sh
       - tests/test_gcp_spot.py
       - .github/workflows/gcp-spot-check.yml
   pull_request:
     paths:
       - scripts/gcp_spot.py
+      - scripts/gcp_vm_prepare.sh
+      - scripts/gcp_tunnel_service.sh
+      - vast/start_vast.sh
       - tests/test_gcp_spot.py
       - .github/workflows/gcp-spot-check.yml
 permissions:
@@ -23,6 +29,8 @@ jobs:
         with:
           python-version: '3.12'
       - name: Syntax check
-        run: python -m py_compile scripts/gcp_spot.py tests/test_gcp_spot.py
+        run: |
+          python -m py_compile scripts/gcp_spot.py tests/test_gcp_spot.py
+          bash -n scripts/gcp_vm_prepare.sh scripts/gcp_tunnel_service.sh vast/start_vast.sh
       - name: Offline launcher tests (no cloud credentials)
         run: python -m unittest discover -s tests -p test_gcp_spot.py -v
