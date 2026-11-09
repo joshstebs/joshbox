@@ -64,7 +64,9 @@ The bootstrap preserves the existing private environment, installs pinned wrappe
 
 ## Power controls and creative workflow library
 
-The phone studio can request **start / stop** for one privately configured Google Cloud VM and one existing Vast.ai instance, with explicit confirmation and a backend guard against stopping unfinished or archiving jobs. It never destroys or rents machines. Each GPU wrapper can read an optional operator-managed JSON catalogue of trusted API workflow variants and model-compatible installed LoRAs, with an explicit supported loader slot for adjustable LoRA strength. See [GPU power and workflows](docs/GPU_POWER_WORKFLOWS.md). These controls require a working authenticated Site, provider API credentials, and live GPU verification before production use.
+Catalogue LoRAs may carry an optional `"modes": ["fast"]` scope. Fast-only accelerators — the M3_V1 / turbo family — are then never offered in Quality and are refused if an operator bakes one into a Quality graph. Untagged entries stay available to every mode. Installed files are re-checked against ComfyUI's live loader list on submission, so a stale catalogue cannot send a missing file.
+
+The phone studio can request **start / stop** for one privately configured Google Cloud VM and one existing Vast.ai instance, with explicit confirmation and a backend guard that only blocks stop while a *recent* job could still finish (a wedged job older than two hours never prevents a shutdown). It never destroys or rents machines. Each GPU wrapper can read an optional operator-managed JSON catalogue of trusted API workflow variants and model-compatible installed LoRAs, with an explicit supported loader slot for adjustable LoRA strength. See [GPU power and workflows](docs/GPU_POWER_WORKFLOWS.md). These controls require a working authenticated Site, provider API credentials, and live GPU verification before production use.
 
 ## Using JoshBox from a phone with GCP or Vast
 
@@ -96,14 +98,18 @@ The workflow files stay on the GPU and retain their model loaders and node links
 
 Native H3 uses 24 FPS and its 17k+5 frame grid (124/243/362 frames for approximately 5/10/15 seconds). Other model presets are starting points, not hardware performance promises. Export and verify each Fast/Quality workflow before assigning the corresponding environment path. Save MP4 output through ComfyUI history.
 
-Additional model paths use `WORKFLOW_WAN14_{QUALITY,FAST}_PATH`, `WORKFLOW_WAN5_{QUALITY,FAST}_PATH`, `WORKFLOW_LTX23_{QUALITY,FAST}_PATH`, and `WORKFLOW_HUNYUAN15_{QUALITY,FAST}_PATH`. Their absence is shown as Setup needed. Configured indicates a valid local file; a real generation is still required to establish that its nodes, models, and outputs work.
+Additional model paths use `WORKFLOW_WAN14_{QUALITY,FAST}_PATH`, `WORKFLOW_WAN5_{QUALITY,FAST}_PATH`, `WORKFLOW_LTX13_{QUALITY,FAST}_PATH`, and `WORKFLOW_HUNYUAN15_{QUALITY,FAST}_PATH`. Their absence is shown as Setup needed. Configured indicates a valid local file; a real generation is still required to establish that its nodes, models, and outputs work.
 
 ## Development and checks
 
 Use the pinned pnpm version and `pnpm install --frozen-lockfile`. On Windows, the Linux-only starter install script is not used. Run `node scripts/run-framework.mjs dev` for the local preview. The portable Sites profile has a localhost-only preview sign-in; production access is handled by Sites and API routes require identity. Do not expose the development server publicly.
 
 ```text
-node --experimental-strip-types --test tests/engine.test.mjs tests/studio-controls.test.mjs tests/sse.test.mjs
+pnpm test                       # all Node tests, including job-state and presets
+pnpm test:python                # FastAPI wrapper (catalogue, proxy, workflows)
+pnpm lint                       # must report 0 errors
+pnpm exec next build            # production build
+pnpm exec playwright test       # mobile viewports: 360/390/412/768/landscape
 node node_modules/typescript/bin/tsc --noEmit
 python -m unittest discover -s vast -p 'test_*.py' -v
 bash -n vast/start_vast.sh
@@ -111,6 +117,10 @@ bash -n vast/setup_mobile.sh
 bash -n vast/bootstrap_wan22_5b.sh
 bash -n vast/onstart.example.sh
 ```
+
+`public/studio.html` gets its Tailwind utilities from the committed `public/studio-tailwind.css` — never from a CDN. After adding or changing utility classes in that file, regenerate it with `pnpm build:studio-css` and commit the result.
+
+Playwright runs against `scripts/serve-public.mjs` with every `/api/**` call stubbed, so it tests layout and interaction only, never a GPU. Emulated viewports do not replace a real iPhone/Android check.
 
 Build using the Sites plugin's `build-site.mjs`. If editing browser utility TypeScript, regenerate the vanilla modules with:
 

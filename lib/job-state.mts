@@ -1,0 +1,59 @@
+// Durable job-state helpers. Pure functions so the state machine is testable
+// without a database or a GPU.
+export const TERMINAL_STATUSES = ['complete', 'failed'] as const;
+export const ACTIVE_STATUSES = ['submitting', 'queued', 'running', 'archiving', 'saving', 'uncertain'] as const;
+
+// A job that has not advanced in this long can no longer be trusted to finish.
+export const STALE_JOB_MS = 6 * 60 * 60 * 1000;
+// An unfinished job stops blocking GPU shutdown after this long, so a wedged
+// job can never make the billable instance impossible to stop.
+export const STOP_GUARD_MS = 2 * 60 * 60 * 1000;
+
+export type JobStatus = (typeof ACTIVE_STATUSES)[number] | (typeof TERMINAL_STATUSES)[number];
+
+export function isTerminal(status: string): boolean {
+  return (TERMINAL_STATUSES as readonly string[]).includes(status);
+}
+
+export function isActive(status: string): boolean {
+  return (ACTIVE_STATUSES as readonly string[]).includes(status);
+}
+
+/** Maps the wrapper's status vocabulary onto the studio's. */
+export function statusFromRemote(remote: string | undefined): JobStatus {
+  switch (remote) {
+    case 'failed': return 'failed';
+    case 'uncertain': return 'uncertain';
+    case 'complete': return 'complete';
+    // The wrapper writes the finished file before reporting; treat it as archiving.
+    case 'saving': return 'archiving';
+    case 'submitting': return 'submitting';
+    case 'queued': return 'queued';
+    default: return 'running';
+  }
+}
+
+/** True when an unfinished job is old enough that polling can never recover it. */
+export function isExpired(status: string, updatedAt: number, now = Date.now(), maxAge = STALE_JOB_MS): boolean {
+  if (!isActive(status)) return false;
+  if (!Number.isFinite(updatedAt) || updatedAt <= 0) return true;
+  return now - updatedAt > maxAge;
+}
+
+/** GPU stop guard: only recent unfinished work may block a shutdown. */
+export function isBlockingJobStatus(status: string, updatedAt: number, now = Date.now()): boolean {
+  if (!isActive(status)) return false;
+  if (!Number.isFinite(updatedAt) || updatedAt <= 0) return false;
+  return now - updatedAt <= STOP_GUARD_MS;
+}
+
+/** Poll cadence: gentle backoff with a ceiling, so a 40 minute render does not
+ * hammer the API and a flaky network recovers instead of wedging the UI. */
+export function pollDelay(attempt: number): number {
+  const base = Math.min(15000, 3000 * Math.pow(1.6, Math.max(0, attempt)));
+  return Math.round(base);
+}
+
+/** After this many consecutive failed status checks, stop polling and let the
+ * user decide instead of spinning forever. */
+export const MAX_POLL_FAILURES = 8;

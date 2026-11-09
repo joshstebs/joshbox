@@ -1,0 +1,4 @@
+@import "tailwindcss";
+/* Only the static studio markup needs utilities; scanning is deliberately
+   limited to the shipped HTML so the output stays small and reproducible. */
+@source "../public/studio.html";
