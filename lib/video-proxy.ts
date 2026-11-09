@@ -1,13 +1,14 @@
 import {endpoint} from './engine.mts';
 import {bindings,ApiError} from './server';
 import {videoProviders,parseVideoProviderValue,type VideoProvider} from './video-provider.mts';
+import {ARCHIVE_BUDGET_MS} from './job-state.mts';
 export {videoProviders,videoJobRemoteId,videoJobProvider} from './video-provider.mts';
 export type {VideoProvider};
 
-// Control calls are short. Media transfers (archiving a finished MP4) are not,
-// and must not be killed by the control timeout halfway through the copy.
+// Control calls are short. A media copy gets the archive budget, which is
+// deliberately shorter than the serverless function ceiling so the handler can
+// record a retryable state instead of being killed mid-transfer.
 const CONTROL_TIMEOUT_MS=25000;
-const STREAM_TIMEOUT_MS=600000;
 
 export function parseVideoProvider(value:unknown):VideoProvider{
   try{return parseVideoProviderValue(value);}
@@ -52,8 +53,12 @@ export async function videoProxy(path:string,init:RequestInit={},stream=false,pr
   if(!c.url||!c.token)throw new ApiError('This GPU profile is not connected. Configure its private HTTPS endpoint and token.',503);
   let url:URL;try{url=endpoint(c.url,path);}catch{throw new ApiError('Configure a trusted HTTPS video proxy address.',503);}
   const headers=new Headers(init.headers);headers.set('Authorization','Bearer '+c.token);
-  let response:Response;try{response=await fetch(url,{...init,headers,redirect:'error',signal:init.signal??AbortSignal.timeout(stream?STREAM_TIMEOUT_MS:CONTROL_TIMEOUT_MS)});}
-  catch(e){const timeout=e instanceof Error&&(e.name==='TimeoutError'||e.name==='AbortError');throw new ApiError(timeout?'The video proxy did not respond in time. Check the instance status.':'The video proxy did not respond. Check the instance status and connection.',timeout?504:502);}
+  let response:Response;try{response=await fetch(url,{...init,headers,redirect:'error',signal:init.signal??AbortSignal.timeout(stream?ARCHIVE_BUDGET_MS:CONTROL_TIMEOUT_MS)});}
+  catch(e){
+    const timeout=e instanceof Error&&(e.name==='TimeoutError'||e.name==='AbortError');
+    const message=timeout?(stream?'The video copy did not finish within the archive budget. It will retry on the next status check.':'The video proxy did not respond in time. Check the instance status.'):'The video proxy did not respond. Check the instance status and connection.';
+    throw new ApiError(message,timeout?504:502);
+  }
   if(!response.ok){
     const detail=await upstreamDetail(response);
     // 409 and 422 are caller-fixable; everything else is an upstream failure.

@@ -5,6 +5,11 @@ export const ACTIVE_STATUSES = ['submitting', 'queued', 'running', 'archiving', 
 
 // A job that has not advanced in this long can no longer be trusted to finish.
 export const STALE_JOB_MS = 6 * 60 * 60 * 1000;
+// The archive copy must finish well inside the Vercel function lifetime. Hobby
+// caps a function at 60 s regardless of an exported maxDuration, so the transfer
+// budget is 45 s and is verified by a test rather than by a comment.
+export const FUNCTION_CEILING_MS = 60_000;
+export const ARCHIVE_BUDGET_MS = 45_000;
 // An unfinished job stops blocking GPU shutdown after this long, so a wedged
 // job can never make the billable instance impossible to stop.
 export const STOP_GUARD_MS = 2 * 60 * 60 * 1000;

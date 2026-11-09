@@ -110,7 +110,7 @@ def template_for(mode, model='minimax_h3', workflow_id='default'):
     if '"$prompt"' not in text or '"$image"' not in text: raise HTTPException(503, 'Map the workflow prompt and starting image inputs first.')
     return graph
 
-def workflow(settings, image):
+async def workflow(settings, image):
     graph = template_for(settings.mode, settings.model, settings.workflow_id)
     catalog = read_catalog()
     # A Fast-only LoRA (M3_V1/turbo family) must never be served by Quality,
@@ -118,9 +118,13 @@ def workflow(settings, image):
     assert_workflow_mode(catalog, graph, settings.model, settings.mode)
     installed = None
     if settings.lora_id:
+        # Async on purpose: this runs inside the event loop that also streams
+        # job status, so a blocking client would stall progress updates.
         try:
-            with httpx.Client(timeout=10, trust_env=False) as client:
-                installed = lora_choices(client.get(COMFY + '/object_info').json())
+            async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+                response = await client.get(COMFY + '/object_info')
+                response.raise_for_status()
+                installed = lora_choices(response.json())
         except Exception:
             raise HTTPException(503, 'Could not verify installed LoRAs with ComfyUI.')
     lora_values = resolve_lora(catalog, settings.model, settings.mode, graph, settings.lora_id, settings.lora_strength, installed)
@@ -197,7 +201,7 @@ async def run_job(job, graph=None, upload=None):
                 if graph is not None:
                     response = await client.post(COMFY + '/upload/image', files={'image': upload}, data={'overwrite': 'false'}); response.raise_for_status(); info = response.json()
                     image = (info.get('subfolder', '') + '/' + info['name']).lstrip('/')
-                    graph = workflow(Settings(**job['settings']), image)
+                    graph = await workflow(Settings(**job['settings']), image)
                     submitted = True
                     response = await client.post(COMFY + '/prompt', json={'prompt': graph, 'client_id': job['id']})
                     if response.status_code in (400, 401, 403, 404, 422): update(job, 'error', status='failed', message='ComfyUI rejected the workflow. Verify its installed models and inputs.'); return
@@ -313,11 +317,11 @@ async def generate(request: Request):
             job = json.loads(existing['data'])
             if job['status'] not in ('complete','failed'): start_task(job)
         else:
-            graph = workflow(settings, 'pending.png')
+            graph = await workflow(settings, 'pending.png')
             image = form.get('image')
             if not image or not hasattr(image, 'read'): raise HTTPException(422, 'Select a starting image.')
-            content = await image.read(12*1024**2 + 1)
-            if len(content) > 12*1024**2: raise HTTPException(413, 'Image exceeds 12 MB.')
+            content = await image.read(4_000_001)
+            if len(content) > 4_000_000: raise HTTPException(413, 'Image exceeds the 4 MB upload limit.')
             ext = 'png' if content.startswith(b'\x89PNG\r\n\x1a\n') else 'jpg' if content.startswith(b'\xff\xd8\xff') else 'webp' if content[:4]==b'RIFF' and content[8:12]==b'WEBP' else None
             if not ext: raise HTTPException(422, 'Use PNG, JPG, or WebP.')
             job = {'id': job_id, 'status': 'submitting', 'settings': settings.model_dump(mode='json'), 'revision': 0, 'event': 'status', 'step': 0, 'total': 0, 'node': '', 'media': [], 'logs': []}

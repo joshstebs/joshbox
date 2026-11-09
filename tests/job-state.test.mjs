@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   statusFromRemote, isTerminal, isExpired, isBlockingJobStatus,
   pollDelay, MAX_POLL_FAILURES, STALE_JOB_MS, STOP_GUARD_MS,
+  ARCHIVE_BUDGET_MS, FUNCTION_CEILING_MS,
 } from '../lib/job-state.mts';
 import { pollDelay as clientPollDelay, MAX_POLL_FAILURES as clientMaxFailures } from '../public/job-state.js';
 
@@ -46,6 +47,34 @@ test('a wedged job stops blocking GPU shutdown', () => {
   assert.equal(isBlockingJobStatus('failed', now, now), false);
   // A corrupt timestamp must never block the control that stops the bill.
   assert.equal(isBlockingJobStatus('running', 0, now), false);
+});
+
+test('the archive budget fits inside the shortest function ceiling', () => {
+  // Vercel Hobby caps a function at 60 s regardless of an exported maxDuration.
+  // If this ever fails, the archive copy can be killed mid-transfer.
+  assert.ok(ARCHIVE_BUDGET_MS < FUNCTION_CEILING_MS);
+  assert.ok(FUNCTION_CEILING_MS - ARCHIVE_BUDGET_MS >= 10_000, 'leave room to record the retry state');
+});
+
+test('the two-hour guard blocks recent work and releases stale work', () => {
+  const now = 1_700_000_000_000;
+  const at = (minutes) => now - minutes * 60_000;
+  assert.equal(isBlockingJobStatus('running', at(5), now), true);
+  assert.equal(isBlockingJobStatus('archiving', at(60), now), true);
+  assert.equal(isBlockingJobStatus('uncertain', at(119), now), true);
+  assert.equal(isBlockingJobStatus('uncertain', at(121), now), false);
+  assert.equal(isBlockingJobStatus('submitting', at(121), now), false);
+});
+
+test('expiry applies to every unfinished state but never to a terminal one', () => {
+  const now = 1_700_000_000_000;
+  const old = now - STALE_JOB_MS - 1;
+  for (const status of ['submitting', 'queued', 'running', 'archiving', 'saving', 'uncertain']) {
+    assert.equal(isExpired(status, old, now), true, status);
+  }
+  for (const status of ['complete', 'failed']) {
+    assert.equal(isExpired(status, old, now), false, status);
+  }
 });
 
 test('poll backoff grows, is capped, and never returns a hot loop', () => {

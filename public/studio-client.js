@@ -8,7 +8,7 @@ import {pollDelay,MAX_POLL_FAILURES} from './job-state.js';
 const $=id=>document.getElementById(id);
 const providerLabels={default:'GPU',gcp:'Google Cloud',vast:'Vast.ai'};
 function rememberedProvider(){try{const value=localStorage.getItem('joshbox-provider');return Object.hasOwn(providerLabels,value)?value:'default';}catch{return 'default';}}
-const state={preset:presets[0],provider:rememberedProvider(),mode:'quality',workflowId:'default',loraId:'',instanceBusy:false,instanceStatus:null,capabilities:null,busy:false,unresolved:false,file:null,imageUrl:null,extension:null,current:null,jobs:[],requestId:null,pollTimer:null,pollAttempt:0,pollFailures:0,pollGeneration:0,logs:[]};
+const state={preset:presets[0],provider:rememberedProvider(),mode:'quality',workflowId:'default',loraId:'',instanceBusy:false,instanceStatus:null,capabilities:null,busy:false,unresolved:false,file:null,imageUrl:null,extension:null,current:null,jobs:[],requestId:null,pollTimer:null,pollAttempt:0,pollFailures:0,pollGeneration:0,uncertainPolls:0,logs:[]};
 $('provider').value=state.provider;
 function notice(text,error=false){const box=$(error?'error':'notice');box.textContent=text;box.hidden=!text;}
 function log(message){state.logs.push('['+new Date().toLocaleTimeString()+'] '+message);state.logs=state.logs.slice(-150);$('executionLog').textContent=state.logs.join('\n');}
@@ -110,7 +110,8 @@ function progress(data,archived=false){
 }
 function mountVideo(job,index=0){state.current={job,index};$('videoPlayer').src='/api/media/'+job.id+'/'+index;$('videoPlayer').hidden=false;$('emptyPreview').hidden=true;$('download').href=$('videoPlayer').src+'?download';$('download').hidden=false;$('download').download='joshbox-'+job.id+'.mp4';$('fullscreen').disabled=false;$('extend').disabled=false;$('previewTag').textContent='SAVED TO PRIVATE GALLERY';}
 async function finishJob(id){const saved=await api('/api/video/jobs/'+id);progress(saved,saved.status==='complete');if(saved.status==='complete'){state.busy=false;state.unresolved=false;state.requestId=null;clearTimeout(state.pollTimer);mountVideo(saved);await refreshGallery(false);notice('Video saved to your private gallery. You can download or extend it.');applyCapabilities();return true;}return false;}
-function settle(){state.busy=false;state.unresolved=false;state.requestId=null;state.pollAttempt=0;state.pollFailures=0;}
+const MAX_UNCERTAIN_POLLS=20;
+function settle(){state.busy=false;state.unresolved=false;state.requestId=null;state.pollAttempt=0;state.pollFailures=0;state.uncertainPolls=0;}
 async function monitor(id){
   clearTimeout(state.pollTimer);
   const generation=++state.pollGeneration;
@@ -118,7 +119,11 @@ async function monitor(id){
     state.pollFailures=0;progress(job,job.status==='complete');
     if(job.status==='complete'){settle();mountVideo(job);await refreshGallery(false);applyCapabilities();notice('Video saved to your private gallery.');return;}
     if(job.status==='failed'){settle();notice(job.message||'Generation failed. Check the workflow.',true);applyCapabilities();return;}
-    if(job.status==='uncertain'){state.busy=false;state.unresolved=true;notice(job.message||'This submission could not be confirmed. Use Stop monitoring to release it, then start again.',true);applyCapabilities();}
+    if(job.status==='uncertain'){
+      state.busy=false;state.unresolved=true;state.uncertainPolls+=1;
+      if(state.uncertainPolls>=MAX_UNCERTAIN_POLLS){notice('This submission is still unconfirmed. Status checks stopped; use Stop monitoring to release it, then start again.',true);applyCapabilities();return;}
+      notice(job.message||'This submission could not be confirmed. Use Stop monitoring to release it, then start again.',true);applyCapabilities();
+    }
     state.pollAttempt+=1;
     state.pollTimer=setTimeout(()=>void monitor(id),pollDelay(state.pollAttempt));
     return;
