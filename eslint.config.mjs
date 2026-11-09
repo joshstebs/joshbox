@@ -23,17 +23,6 @@ const eslintConfig = defineConfig([
       "react-hooks/set-state-in-effect": "off",
     },
   },
-  {
-    // app/page.tsx redirects to the static /studio.html studio, so this older
-    // React studio is retained for reference but never rendered. Keep it
-    // lint-clean as a unit without forcing a rewrite of unused UI.
-    files: ["app/studio.tsx"],
-    rules: {
-      "react-hooks/set-state-in-effect": "off",
-      "@next/next/no-html-link-for-pages": "off",
-      "@next/next/no-img-element": "off",
-    },
-  },
 ]);
 
 export default eslintConfig;

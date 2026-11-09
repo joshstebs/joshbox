@@ -6,7 +6,10 @@ export async function extractLastFrame(url) {
     video.playsInline = true;
     const wait = (event) => new Promise((resolve, reject) => {
         const timer = setTimeout(() => finish(new Error('The video took too long to decode. Download it and try again.')), 30000);
-        function finish(error) { clearTimeout(timer); video.removeEventListener(event, ready); video.removeEventListener('error', failed); error ? reject(error) : resolve(); }
+        function finish(error) { clearTimeout(timer); video.removeEventListener(event, ready); video.removeEventListener('error', failed); if (error)
+            reject(error);
+        else
+            resolve(); }
         function ready() { finish(); }
         function failed() { finish(new Error('This video could not be decoded on this device. Try Chrome or another saved MP4.')); }
         video.addEventListener(event, ready, { once: true });

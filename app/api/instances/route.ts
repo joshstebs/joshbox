@@ -7,13 +7,32 @@ import {isBlockingJobStatus} from '@/lib/job-state.mts';
 import {gpuStatus,gpuChange} from '@/lib/cloud-gpu';
 
 export const dynamic='force-dynamic';
+const ACTIVE=['submitting','queued','running','archiving','saving','uncertain'] as const;
+
+async function blockingJobs(user:string,now=Date.now()){
+  const rows=await getDb().select({id:jobs.id,status:jobs.status,updatedAt:jobs.updatedAt}).from(jobs)
+    .where(and(eq(jobs.userId,user),inArray(jobs.status,[...ACTIVE])));
+  return rows.filter(row=>isBlockingJobStatus(row.status,row.updatedAt,now));
+}
+
 export async function GET(request:Request){
   try{
-    await owner();
+    const user=await owner();
     const provider=managedProvider(new URL(request.url).searchParams.get('provider'));
-    return Response.json(await gpuStatus(provider),{headers:{'Cache-Control':'private, no-store'}});
+    let status=await gpuStatus(provider);
+    // Server-side maximum runtime: a started instance is stopped once its
+    // window expires, unless a render that could still finish is in flight.
+    if(provider==='gcp'&&status.status==='RUNNING'&&status.autoStopAt&&Date.now()>Date.parse(status.autoStopAt)){
+      if((await blockingJobs(user)).length===0){
+        await gpuChange(provider,'stop');
+        status=await gpuStatus(provider);
+        return Response.json({...status,autoStopped:true,message:'Maximum runtime reached. The instance was stopped to cap charges.'},{headers:{'Cache-Control':'private, no-store'}});
+      }
+    }
+    return Response.json(status,{headers:{'Cache-Control':'private, no-store'}});
   }catch(error){return fail(error);}
 }
+
 export async function POST(request:Request){
   try{
     const user=await owner(request);
@@ -24,9 +43,12 @@ export async function POST(request:Request){
     // still finish; a job stale for hours must never make stop impossible,
     // because stop is the control that ends hourly billing.
     if(action==='stop'){
-      const now=Date.now();
-      const existing=await getDb().select({id:jobs.id,status:jobs.status,updatedAt:jobs.updatedAt}).from(jobs).where(and(eq(jobs.userId,user),inArray(jobs.status,['submitting','queued','running','archiving','saving','uncertain'])));
-      if(existing.some(row=>isBlockingJobStatus(row.status,row.updatedAt,now)))throw new ApiError('JoshBox has an unfinished video. Wait for it to finish and save before stopping the GPU.',409);
+      const blocking=await blockingJobs(user);
+      if(blocking.length){
+        const oldest=Math.min(...blocking.map(row=>row.updatedAt));
+        const minutes=Math.max(1,Math.round((Date.now()-oldest)/60_000));
+        throw new ApiError(`A video render is still unfinished (started ${minutes} min ago). Wait for it to save, or use Stop monitoring in the Studio once it is stale.`,409);
+      }
     }
     return Response.json(await gpuChange(provider,action),{headers:{'Cache-Control':'private, no-store'}});
   }catch(error){return fail(error);}

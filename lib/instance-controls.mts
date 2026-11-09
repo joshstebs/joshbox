@@ -27,3 +27,24 @@ export function actionAllowed(provider:ManagedProvider,action:InstanceAction,sta
 export function isActiveJobStatus(status:string):boolean{
   return ['submitting','queued','running','archiving','saving','uncertain'].includes(status);
 }
+
+/** Runtime accounting for an instance that is (or was) billable. */
+export function runtimeState(startedAt:string|null|undefined,now:number,maxRuntimeMinutes:number){
+  const start=startedAt?Date.parse(startedAt):NaN;
+  if(!Number.isFinite(start)||!(maxRuntimeMinutes>0))return {startedAt:null,autoStopAt:null,overdue:false,elapsedMinutes:0};
+  const autoStopAt=start+maxRuntimeMinutes*60_000;
+  return {
+    startedAt:new Date(start).toISOString(),
+    autoStopAt:new Date(autoStopAt).toISOString(),
+    overdue:now>autoStopAt,
+    elapsedMinutes:Math.max(0,Math.round((now-start)/60_000)),
+  };
+}
+
+/** Money spent since the instance started, at the provider's hourly rate. */
+export function estimatedCostUsd(startedAt:string|null|undefined,now:number,hourlyUsd:number):number{
+  const start=startedAt?Date.parse(startedAt):NaN;
+  if(!Number.isFinite(start)||!Number.isFinite(hourlyUsd)||hourlyUsd<0)return 0;
+  // The epsilon keeps binary-float artefacts from rounding 0.575 down to 0.57.
+  return Math.round(((now-start)/3_600_000)*hourlyUsd*100+1e-9)/100;
+}

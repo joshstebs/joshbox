@@ -1,7 +1,21 @@
 import {bindings,ApiError} from './server';
-import {gcpInstanceUrl,vastInstanceUrl,actionAllowed,type ManagedProvider,type InstanceAction} from './instance-controls.mts';
+import {gcpInstanceUrl,vastInstanceUrl,actionAllowed,runtimeState,estimatedCostUsd,type ManagedProvider,type InstanceAction} from './instance-controls.mts';
 
-type GpuStatus={provider:ManagedProvider;configured:boolean;name:string;status:string;hourlyUsd:number|null;zone?:string;machineType?:string;message?:string};
+type GpuStatus={
+  provider:ManagedProvider;configured:boolean;name:string;status:string;hourlyUsd:number|null;
+  zone?:string;machineType?:string;message?:string;
+  startedAt?:string|null;autoStopAt?:string|null;maxRuntimeMinutes?:number;elapsedMinutes?:number;
+  estimatedHourlyUsd?:number|null;estimatedCostUsd?:number;canStart?:boolean;canStop?:boolean;
+};
+
+function runtimeLimits(){
+  const maxRuntimeMinutes=Number(process.env.GCP_MAX_RUNTIME_MINUTES||'90');
+  const hourly=Number(process.env.GCP_HOURLY_USD||'1.15');
+  return {
+    maxRuntimeMinutes:Number.isFinite(maxRuntimeMinutes)&&maxRuntimeMinutes>0?maxRuntimeMinutes:90,
+    hourly:Number.isFinite(hourly)&&hourly>=0?hourly:1.15,
+  };
+}
 const b64url=(bytes:Uint8Array)=>btoa(String.fromCharCode(...bytes)).replace(/=/g,'').replaceAll('+','-').replaceAll('/','_');
 function gcpEnv(){
   const env=bindings();
@@ -77,11 +91,23 @@ async function vastRequest(action?:InstanceAction):Promise<Record<string,unknown
 }
 export async function gpuStatus(provider:ManagedProvider):Promise<GpuStatus>{
   if(!gpuConfigured(provider))return {provider,configured:false,name:provider==='gcp'?'Google Cloud':'Vast.ai',status:'unconfigured',hourlyUsd:null};
+  const limits=runtimeLimits();
   if(provider==='gcp'){
     const env=gcpEnv();
     const result=await gcpRequest();
     const machine=String(result.machineType||'');
-    return {provider,configured:true,name:String(result.name||'Google Cloud VM'),status:String(result.status||'unknown'),hourlyUsd:null,zone:env?.zone,machineType:machine?machine.split('/').pop():undefined};
+    const status=String(result.status||'unknown');
+    const startedAt=typeof result.lastStartTimestamp==='string'?result.lastStartTimestamp:null;
+    const runtime=runtimeState(startedAt,Date.now(),limits.maxRuntimeMinutes);
+    return {
+      provider,configured:true,name:String(result.name||'Google Cloud VM'),status,hourlyUsd:null,
+      zone:env?.zone,machineType:machine?machine.split('/').pop():undefined,
+      startedAt:runtime.startedAt,autoStopAt:runtime.autoStopAt,maxRuntimeMinutes:limits.maxRuntimeMinutes,
+      elapsedMinutes:status==='RUNNING'?runtime.elapsedMinutes:0,
+      estimatedHourlyUsd:limits.hourly,
+      estimatedCostUsd:status==='RUNNING'?estimatedCostUsd(runtime.startedAt,Date.now(),limits.hourly):0,
+      canStart:actionAllowed('gcp','start',status),canStop:actionAllowed('gcp','stop',status),
+    };
   }
   const response=await vastRequest();
   const data=response.instances??response.instance??response;
@@ -89,7 +115,19 @@ export async function gpuStatus(provider:ManagedProvider):Promise<GpuStatus>{
   if(!instance||typeof instance!=='object')throw new ApiError('Vast.ai returned no instance details.',502);
   const rawRate=instance.dph_total;
   const rate=(typeof rawRate==='number'||(typeof rawRate==='string'&&rawRate.trim().length>0))?Number(rawRate):NaN;
-  return {provider,configured:true,name:String(instance.label||'Vast.ai GPU'),status:String(instance.actual_status||instance.status||'unknown'),hourlyUsd:Number.isFinite(rate)&&rate>=0?rate:null};
+  const hourlyUsd=Number.isFinite(rate)&&rate>=0?rate:null;
+  const status=String(instance.actual_status||instance.status||'unknown');
+  const rawStart=Number(instance.start_date);
+  const startedAt=Number.isFinite(rawStart)&&rawStart>0?new Date(rawStart*1000).toISOString():null;
+  const runtime=runtimeState(startedAt,Date.now(),limits.maxRuntimeMinutes);
+  return {
+    provider,configured:true,name:String(instance.label||'Vast.ai GPU'),status,hourlyUsd,
+    startedAt:runtime.startedAt,autoStopAt:runtime.autoStopAt,maxRuntimeMinutes:limits.maxRuntimeMinutes,
+    elapsedMinutes:status.toLowerCase()==='running'?runtime.elapsedMinutes:0,
+    estimatedHourlyUsd:hourlyUsd,
+    estimatedCostUsd:hourlyUsd!==null&&status.toLowerCase()==='running'?estimatedCostUsd(runtime.startedAt,Date.now(),hourlyUsd):0,
+    canStart:actionAllowed('vast','start',status),canStop:actionAllowed('vast','stop',status),
+  };
 }
 export async function gpuChange(provider:ManagedProvider,action:InstanceAction){
   const status=await gpuStatus(provider);
