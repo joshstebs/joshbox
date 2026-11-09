@@ -63,12 +63,12 @@ class ProxyTests(unittest.TestCase):
 
     def test_grid_and_graph_mapping(self):
         settings=proxy.Settings(**self.settings())
-        graph=proxy.workflow(settings,'uploaded.png')
+        graph=asyncio.run(proxy.workflow(settings,'uploaded.png'))
         self.assertEqual(graph['1']['inputs']['image'],'uploaded.png')
         self.assertEqual(graph['2']['inputs']['length'],124)
         self.assertEqual(GRAPH['1']['inputs']['image'],'$image')
-        with self.assertRaises(proxy.HTTPException): proxy.workflow(proxy.Settings(**self.settings(frames=120)),'image.png')
-        with self.assertRaises(proxy.HTTPException): proxy.workflow(proxy.Settings(**self.settings(fps=16)),'image.png')
+        with self.assertRaises(proxy.HTTPException): asyncio.run(proxy.workflow(proxy.Settings(**self.settings(frames=120)),'image.png'))
+        with self.assertRaises(proxy.HTTPException): asyncio.run(proxy.workflow(proxy.Settings(**self.settings(fps=16)),'image.png'))
 
     def test_sse_completion_is_saved_and_retries_do_not_resubmit(self):
         settings=self.settings(); headers={'Authorization':'Bearer '+os.environ['VIDEO_PROXY_TOKEN']}

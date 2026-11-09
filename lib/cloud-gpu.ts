@@ -1,7 +1,7 @@
 import {bindings,ApiError} from './server';
-import {managedProvider,gcpInstanceUrl,vastInstanceUrl,actionAllowed,type ManagedProvider,type InstanceAction} from './instance-controls.mts';
+import {gcpInstanceUrl,vastInstanceUrl,actionAllowed,type ManagedProvider,type InstanceAction} from './instance-controls.mts';
 
-type GpuStatus={provider:ManagedProvider;configured:boolean;name:string;status:string;hourlyUsd:number|null;message?:string};
+type GpuStatus={provider:ManagedProvider;configured:boolean;name:string;status:string;hourlyUsd:number|null;zone?:string;machineType?:string;message?:string};
 const b64url=(bytes:Uint8Array)=>btoa(String.fromCharCode(...bytes)).replace(/=/g,'').replaceAll('+','-').replaceAll('/','_');
 function gcpEnv(){
   const env=bindings();
@@ -15,9 +15,13 @@ function vastEnv(){
 }
 export function gpuConfigured(provider:ManagedProvider){return provider==='gcp'?!!gcpEnv():!!vastEnv();}
 async function gcpToken(json:string):Promise<string>{
-  let account:{client_email?:string;private_key?:string;type?:string};
+  let account:{client_email?:string;private_key?:string;type?:string;project_id?:string};
   try{account=JSON.parse(json);}catch{throw new ApiError('Google Cloud service account secret is invalid.',503);}
   if(account.type!=='service_account'||!account.client_email||!account.private_key)throw new ApiError('Google Cloud needs a service account credential.',503);
+  const configured=gcpEnv();
+  // A pasted key for the wrong project would silently target another account's
+  // billable VM. Refuse before signing anything.
+  if(account.project_id&&configured&&account.project_id!==configured.project)throw new ApiError('This service account belongs to a different Google Cloud project than the configured instance.',503);
   const now=Math.floor(Date.now()/1000),enc=new TextEncoder();
   const header=b64url(enc.encode(JSON.stringify({alg:'RS256',typ:'JWT'})));
   const payload=b64url(enc.encode(JSON.stringify({iss:account.client_email,scope:'https://www.googleapis.com/auth/compute',aud:'https://oauth2.googleapis.com/token',iat:now,exp:now+900})));
@@ -34,23 +38,39 @@ async function gcpToken(json:string):Promise<string>{
     const result=await response.json() as {access_token?:string};
     if(!result.access_token)throw new Error('Google Cloud returned no access token.');
     return result.access_token;
-  }catch{throw new ApiError('Google Cloud authorization failed. Check the service account permissions.',502);}
+  }catch(e){
+    if(e instanceof ApiError)throw e;
+    throw new ApiError('Google Cloud authorization failed. Check the service account permissions.',502);
+  }
 }
 async function checkedJson(response:Response,provider:ManagedProvider):Promise<Record<string,unknown>>{
-  if(!response.ok)throw new ApiError(provider==='vast'?'Vast.ai API rejected the request. Check the instance and API key.':'Google Cloud API rejected the request. Check VM state and IAM permissions.',502);
+  if(!response.ok){
+    const hint=response.status===403?'The service account lacks instance permissions.':response.status===401?'The service account credential was rejected.':response.status===404?'The configured instance or zone was not found.':'Check VM state and credentials.';
+    const label=provider==='vast'?'Vast.ai API':'Google Cloud API';
+    throw new ApiError(`${label} returned HTTP ${response.status}. ${hint}`,502,response.status);
+  }
   try{return await response.json() as Record<string,unknown>;}catch{throw new ApiError('Provider returned an unreadable response.',502);}
+}
+// A provider timeout must read as a timeout, not as a JoshBox crash.
+async function providerFetch(url:string,init:RequestInit,provider:ManagedProvider):Promise<Response>{
+  try{return await fetch(url,{...init,redirect:'error',signal:AbortSignal.timeout(15000)});}
+  catch(e){
+    const timeout=e instanceof Error&&(e.name==='TimeoutError'||e.name==='AbortError');
+    const label=provider==='vast'?'Vast.ai':'Google Cloud';
+    throw new ApiError(`${label} did not respond in time. Try again in a moment.`,timeout?504:502);
+  }
 }
 async function gcpRequest(action?:InstanceAction):Promise<Record<string,unknown>>{
   const c=gcpEnv();if(!c)throw new ApiError('Google Cloud instance control is not configured.',503);
   let base:string;try{base=gcpInstanceUrl(c.project,c.zone,c.name);}catch{throw new ApiError('Google Cloud instance target is invalid.',503);}
   const token=await gcpToken(c.json);
-  const response=await fetch(base+(action?'/'+action:''),{method:action?'POST':'GET',headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(15000)});
+  const response=await providerFetch(base+(action?'/'+action:''),{method:action?'POST':'GET',headers:{Authorization:'Bearer '+token}},'gcp');
   return checkedJson(response,'gcp');
 }
 async function vastRequest(action?:InstanceAction):Promise<Record<string,unknown>>{
   const c=vastEnv();if(!c)throw new ApiError('Vast.ai instance control is not configured.',503);
   let url:string;try{url=vastInstanceUrl(c.id);}catch{throw new ApiError('Vast.ai instance target is invalid.',503);}
-  const response=await fetch(url,{method:action?'PUT':'GET',headers:{Authorization:'Bearer '+c.key,...(action?{'Content-Type':'application/json'}:{})},...(action?{body:JSON.stringify({state:action==='start'?'running':'stopped'})}:{}),redirect:'error',signal:AbortSignal.timeout(15000)});
+  const response=await providerFetch(url,{method:action?'PUT':'GET',headers:{Authorization:'Bearer '+c.key,...(action?{'Content-Type':'application/json'}:{})},...(action?{body:JSON.stringify({state:action==='start'?'running':'stopped'})}:{})},'vast');
   const result=await checkedJson(response,'vast');
   if(action&&result.success===false)throw new ApiError('Vast.ai refused the operation. Check available capacity and your account.',409);
   return result;
@@ -58,8 +78,10 @@ async function vastRequest(action?:InstanceAction):Promise<Record<string,unknown
 export async function gpuStatus(provider:ManagedProvider):Promise<GpuStatus>{
   if(!gpuConfigured(provider))return {provider,configured:false,name:provider==='gcp'?'Google Cloud':'Vast.ai',status:'unconfigured',hourlyUsd:null};
   if(provider==='gcp'){
+    const env=gcpEnv();
     const result=await gcpRequest();
-    return {provider,configured:true,name:String(result.name||'Google Cloud VM'),status:String(result.status||'unknown'),hourlyUsd:null};
+    const machine=String(result.machineType||'');
+    return {provider,configured:true,name:String(result.name||'Google Cloud VM'),status:String(result.status||'unknown'),hourlyUsd:null,zone:env?.zone,machineType:machine?machine.split('/').pop():undefined};
   }
   const response=await vastRequest();
   const data=response.instances??response.instance??response;

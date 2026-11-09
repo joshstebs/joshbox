@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import os
@@ -136,13 +137,13 @@ class ModelSetupTests(unittest.TestCase):
                 key='WORKFLOW_'+CATALOG[model]['env']+'_'+mode.upper()+'_PATH'
                 with self.subTest(model=model,mode=mode), patch.dict(os.environ, {key:str(ROOT/'workflows'/filename)}):
                     settings=proxy.Settings(request_id='00000000-0000-0000-0000-000000000001',owner_id='fixture',prompt='A breeze moves through a forest',model=model,mode=mode,width=width,height=height,frames=frames,steps=steps,fps=fps,seed=42)
-                    graph=proxy.workflow(settings,'uploaded.png')
+                    graph=asyncio.run(proxy.workflow(settings,'uploaded.png'))
                     self.assertIn('uploaded.png',json.dumps(graph))
                     self.assertNotIn('"$image"',json.dumps(graph))
                     self.assertNotIn('"$prompt"',json.dumps(graph))
                     self.assertTrue(any(n['inputs'].get('noise_seed')==42 for n in graph.values()))
                     fixed=fixed_controls(json.loads((ROOT/'workflows'/filename).read_text()))
                     if 'steps' in fixed:
-                        with self.assertRaises(proxy.HTTPException): proxy.workflow(settings.model_copy(update={'steps':3}),'uploaded.png')
+                        with self.assertRaises(proxy.HTTPException): asyncio.run(proxy.workflow(settings.model_copy(update={'steps':3}),'uploaded.png'))
                     if 'fps' in fixed:
-                        with self.assertRaises(proxy.HTTPException): proxy.workflow(settings.model_copy(update={'fps':16}),'uploaded.png')
+                        with self.assertRaises(proxy.HTTPException): asyncio.run(proxy.workflow(settings.model_copy(update={'fps':16}),'uploaded.png'))

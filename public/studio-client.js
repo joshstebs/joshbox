@@ -3,15 +3,16 @@ import {extractLastFrame} from './last-frame.js';
 import {suggestedPrompts,appendSuggestion} from './prompt-suggestions.js';
 import {buildVideoPrompt} from './prompt-builder.js';
 import {presets,dimensionsFor,stepsForMode} from './video-presets.js';
+import {pollDelay,MAX_POLL_FAILURES} from './job-state.js';
 
 const $=id=>document.getElementById(id);
 const providerLabels={default:'GPU',gcp:'Google Cloud',vast:'Vast.ai'};
 function rememberedProvider(){try{const value=localStorage.getItem('joshbox-provider');return Object.hasOwn(providerLabels,value)?value:'default';}catch{return 'default';}}
-const state={preset:presets[0],provider:rememberedProvider(),mode:'quality',workflowId:'default',loraId:'',instanceBusy:false,instanceStatus:null,capabilities:null,busy:false,unresolved:false,file:null,imageUrl:null,extension:null,current:null,jobs:[],requestId:null,pollTimer:null,logs:[]};
+const state={preset:presets[0],provider:rememberedProvider(),mode:'quality',workflowId:'default',loraId:'',instanceBusy:false,instanceStatus:null,capabilities:null,busy:false,unresolved:false,file:null,imageUrl:null,extension:null,current:null,jobs:[],requestId:null,pollTimer:null,pollAttempt:0,pollFailures:0,pollGeneration:0,uncertainPolls:0,logs:[]};
 $('provider').value=state.provider;
 function notice(text,error=false){const box=$(error?'error':'notice');box.textContent=text;box.hidden=!text;}
 function log(message){state.logs.push('['+new Date().toLocaleTimeString()+'] '+message);state.logs=state.logs.slice(-150);$('executionLog').textContent=state.logs.join('\n');}
-async function api(url,options={}){const response=await fetch(url,{...options,cache:'no-store'});let value;try{value=await response.json();}catch{throw new Error('Sign in again or check your connection.');}if(!response.ok)throw new Error(value.error||value.detail||'The request failed.');return value;}
+async function api(url,options={}){const response=await fetch(url,{...options,cache:'no-store',signal:options.signal||AbortSignal.timeout(30000)});let value;try{value=await response.json();}catch{throw new Error('Sign in again or check your connection.');}if(!response.ok)throw new Error(value.error||value.detail||'The request failed.');return value;}
 function selectedWorkflow(mode=state.mode){return state.capabilities?.workflows?.find(w=>w.id===state.workflowId&&w.model===state.preset.model&&w.mode===mode);}
 function profile(mode=state.mode){return (mode===state.mode?selectedWorkflow(mode):null)||state.capabilities?.profiles?.[state.preset.model]?.[mode];}
 function renderCreativeOptions(){
@@ -56,12 +57,12 @@ function applyCapabilities(){
   $('builderApply').disabled=state.busy||!buildVideoPrompt(builderValues());
   $('randomSeed').disabled=state.busy||(connected&&!controls.includes('seed'));$('adultOnly').disabled=state.busy;
   $('generateLabel').textContent=state.busy?'Rendering…':state.unresolved?'Check existing generation':'Generate Video';
-  $('renderSpinner').hidden=!state.busy;
+  $('renderSpinner').hidden=!state.busy;$('abandon').hidden=!state.busy&&!state.unresolved;
   $('generationHint').textContent=loraRequired?'Select an installed LoRA for this workflow.':state.unresolved?'Refresh the existing job before generating again.':!connected?'Connect the GPU proxy to generate. No instance is started by this app.':!info?.ready?'This setup needs an exported workflow on your GPU.':'Keep the GPU running until your video is saved to the gallery.';
   $('selectedModel').textContent=state.preset.name.replace(/^[ϟ✦] /,'');
   $('qualityMode').classList.toggle('selected',state.mode==='quality');$('qualityMode').setAttribute('aria-pressed',String(state.mode==='quality'));
   $('fastMode').classList.toggle('selected',state.mode==='fast');$('fastMode').setAttribute('aria-pressed',String(state.mode==='fast'));
-  $('frames').step=state.preset.model==='minimax_h3'?'17':['ltx13b','ltx23'].includes(state.preset.model)?'8':'4';
+  $('frames').step=state.preset.model==='minimax_h3'?'17':state.preset.model==='ltx13b'?'8':'4';
   $('frames').min=state.preset.model==='minimax_h3'?'5':'1';
   $('framesSlider').step=$('frames').step;$('framesSlider').min=$('frames').min;$('framesSlider').value=$('frames').value;
   $('controlHint').textContent=state.preset.model==='minimax_h3'?'Native H3: 24 FPS, 17k+5 frame grid. Motion controls need an explicit workflow mapping.':'These are draft presets. The installed workflow determines supported controls; motion controls stay disabled unless mapped.';
@@ -79,7 +80,7 @@ for(const key of builderFields)$('builder'+key).addEventListener('input',updateB
 $('builderClear').onclick=()=>{for(const key of builderFields)$('builder'+key).value='';updateBuilder();};
 $('builderApply').onclick=()=>{const prompt=updateBuilder();if(!prompt||state.busy)return;$('positivePrompt').value=prompt;updateSuggestions();$('positivePrompt').focus();notice('Prompt added. Review it before generating.');};
 $('builderCopy').onclick=async()=>{const prompt=updateBuilder();if(!prompt)return;try{await navigator.clipboard.writeText(prompt);notice('Prompt copied.');}catch{notice('Clipboard permission unavailable. Select the preview text to copy it.',true);}};
-function setImage(file,extension=null){if(!file||!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>12*1024**2)throw new Error('Use PNG, JPG, or WebP under 12 MB.');if(state.imageUrl)URL.revokeObjectURL(state.imageUrl);state.file=file;state.extension=extension;state.imageUrl=URL.createObjectURL(file);$('imagePreview').src=state.imageUrl;$('imagePreview').hidden=false;$('uploadCopy').hidden=true;$('removeImage').hidden=false;$('extensionNote').hidden=!extension;$('extensionNote').textContent=extension?'Starting from the previous video’s last frame. Describe the next scene.':'';}
+function setImage(file,extension=null){if(!file||!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>4_000_000)throw new Error('Use PNG, JPG, or WebP under 4 MB.');if(state.imageUrl)URL.revokeObjectURL(state.imageUrl);state.file=file;state.extension=extension;state.imageUrl=URL.createObjectURL(file);$('imagePreview').src=state.imageUrl;$('imagePreview').hidden=false;$('uploadCopy').hidden=true;$('removeImage').hidden=false;$('extensionNote').hidden=!extension;$('extensionNote').textContent=extension?'Starting from the previous video’s last frame. Describe the next scene.':'';}
 async function checkConnection(){
   const provider=state.provider,label=providerLabels[provider];
   try{
@@ -109,13 +110,39 @@ function progress(data,archived=false){
 }
 function mountVideo(job,index=0){state.current={job,index};$('videoPlayer').src='/api/media/'+job.id+'/'+index;$('videoPlayer').hidden=false;$('emptyPreview').hidden=true;$('download').href=$('videoPlayer').src+'?download';$('download').hidden=false;$('download').download='joshbox-'+job.id+'.mp4';$('fullscreen').disabled=false;$('extend').disabled=false;$('previewTag').textContent='SAVED TO PRIVATE GALLERY';}
 async function finishJob(id){const saved=await api('/api/video/jobs/'+id);progress(saved,saved.status==='complete');if(saved.status==='complete'){state.busy=false;state.unresolved=false;state.requestId=null;clearTimeout(state.pollTimer);mountVideo(saved);await refreshGallery(false);notice('Video saved to your private gallery. You can download or extend it.');applyCapabilities();return true;}return false;}
+const MAX_UNCERTAIN_POLLS=20;
+function settle(){state.busy=false;state.unresolved=false;state.requestId=null;state.pollAttempt=0;state.pollFailures=0;state.uncertainPolls=0;}
 async function monitor(id){
   clearTimeout(state.pollTimer);
-  try{const job=await api('/api/video/jobs/'+id);progress(job,job.status==='complete');if(job.status==='complete'){state.busy=false;state.unresolved=false;state.requestId=null;mountVideo(job);await refreshGallery(false);applyCapabilities();return;}
-    if(job.status==='failed'){state.busy=false;state.unresolved=false;state.requestId=null;notice(job.message||'Generation failed. Check the workflow.',true);applyCapabilities();return;}
-    if(job.status==='uncertain'){state.busy=false;state.unresolved=true;notice(job.message||'The existing submission needs checking.',true);applyCapabilities();}
-  }catch(e){notice(e.message,true);}
-  state.pollTimer=setTimeout(()=>{if(!document.hidden)void monitor(id);else state.pollTimer=setTimeout(()=>void monitor(id),7000);},7000);
+  const generation=++state.pollGeneration;
+  try{const job=await api('/api/video/jobs/'+id);if(generation!==state.pollGeneration)return;
+    state.pollFailures=0;progress(job,job.status==='complete');
+    if(job.status==='complete'){settle();mountVideo(job);await refreshGallery(false);applyCapabilities();notice('Video saved to your private gallery.');return;}
+    if(job.status==='failed'){settle();notice(job.message||'Generation failed. Check the workflow.',true);applyCapabilities();return;}
+    if(job.status==='uncertain'){
+      state.busy=false;state.unresolved=true;state.uncertainPolls+=1;
+      if(state.uncertainPolls>=MAX_UNCERTAIN_POLLS){notice('This submission is still unconfirmed. Status checks stopped; use Stop monitoring to release it, then start again.',true);applyCapabilities();return;}
+      notice(job.message||'This submission could not be confirmed. Use Stop monitoring to release it, then start again.',true);applyCapabilities();
+    }
+    state.pollAttempt+=1;
+    state.pollTimer=setTimeout(()=>void monitor(id),pollDelay(state.pollAttempt));
+    return;
+  }catch(e){
+    if(generation!==state.pollGeneration)return;
+    state.pollFailures+=1;
+    if(state.pollFailures>=MAX_POLL_FAILURES){state.busy=false;notice(e.message+'. Status checks stopped; refresh to try again, or use Stop monitoring.',true);applyCapabilities();return;}
+  }
+  state.pollAttempt+=1;
+  state.pollTimer=setTimeout(()=>void monitor(id),pollDelay(state.pollAttempt));
+}
+async function abandonJob(){
+  const id=state.requestId;
+  if(!id)return;
+  if(!window.confirm('Stop tracking this generation? Nothing is resubmitted and any work already on the GPU continues.'))return;
+  clearTimeout(state.pollTimer);state.pollGeneration++;
+  try{const job=await api('/api/video/jobs/'+id,{method:'POST'});notice(job.message||'Generation closed.');}
+  catch(e){notice(e.message,true);}
+  finally{settle();applyCapabilities();await refreshGallery(false);}
 }
 async function generate(event){
   event.preventDefault();notice('',true);notice('');
@@ -130,7 +157,7 @@ async function generate(event){
   state.requestId=settings.request_id;state.busy=true;if(innerWidth<1024)document.querySelector('.monitor').scrollIntoView({behavior:'smooth',block:'start'});applyCapabilities();updateSuggestions();log('Sending the image and settings to your GPU proxy.');$('activeNode').textContent='Preparing the workflow';$('progressTrack').classList.add('indeterminate');
   const form=new FormData();form.append('settings',JSON.stringify(settings));form.append('image',state.file);
   let completed=false;
-  try{const response=await fetch('/api/generate',{method:'POST',body:form});if(!response.ok){const value=await response.json();if([400,403,409,413,422,503].includes(response.status))state.requestId=null;throw new Error(value.error||'Generation request failed.');}
+  try{const response=await fetch('/api/generate',{method:'POST',body:form,signal:AbortSignal.timeout(180000)});if(!response.ok){const value=await response.json();if([400,403,409,413,422,503].includes(response.status))state.requestId=null;throw new Error(value.error||'Generation request failed.');}
     const contentType=response.headers.get('content-type')||'';
     if(contentType.includes('application/json')){
       const receipt=await response.json();
@@ -146,11 +173,11 @@ async function generate(event){
   finally{if(completed)state.busy=false;applyCapabilities();updateSuggestions();}
 }
 async function extendCurrent(){if(!state.current||state.busy)return;const previous=state.current;$('extend').disabled=true;notice('Preparing the last frame…');try{const frame=await extractLastFrame('/api/media/'+previous.job.id+'/'+previous.index);setImage(frame,previous);$('positivePrompt').value='';updateSuggestions();notice('Last frame selected. Write the next action to generate a new clip.');$('positivePrompt').scrollIntoView({behavior:'smooth',block:'center'});$('positivePrompt').focus({preventScroll:true});}catch(e){notice(e.message,true);}finally{$('extend').disabled=false;}}
-async function useImage(job,index){const response=await fetch('/api/media/'+job.id+'/'+index);if(!response.ok)throw new Error('Saved image could not be loaded.');const blob=await response.blob();setImage(new File([blob],'gallery-image',{type:blob.type}));$('imagePicker').close();$('positivePrompt').scrollIntoView({behavior:'smooth',block:'center'});}
+async function applyImage(job,index){const response=await fetch('/api/media/'+job.id+'/'+index);if(!response.ok)throw new Error('Saved image could not be loaded.');const blob=await response.blob();setImage(new File([blob],'gallery-image',{type:blob.type}));$('imagePicker').close();$('positivePrompt').scrollIntoView({behavior:'smooth',block:'center'});}
 async function refreshGallery(resume=true){try{const result=await api('/api/studio');state.jobs=result.jobs;const outputs=result.jobs.filter(j=>j.status==='complete').flatMap(job=>job.media.map((media,index)=>({job,media,index})));$('gallery').replaceChildren();$('pickerImages').replaceChildren();let imageCount=0;
   for(const {job,media,index} of outputs){const item=document.createElement('article');item.className='gallery-item';const preview=document.createElement(media.kind==='video'?'video':'img');preview.src='/api/media/'+job.id+'/'+index;if(media.kind==='video'){preview.controls=true;preview.playsInline=true;preview.preload='metadata';}else{preview.alt=job.prompt.slice(0,120);preview.loading='lazy';}
-    const prompt=document.createElement('p');prompt.textContent=job.prompt;const actions=document.createElement('div');actions.className='actions';const download=document.createElement('a');download.className='button subtle';download.textContent='↓ Download';download.href=preview.src+'?download';download.download='';const action=document.createElement('button');action.type='button';action.className='button primary';action.textContent=media.kind==='video'?'+ Extend Video':'Use image';action.onclick=()=>{if(media.kind==='video'){state.current={job,index};void extendCurrent();}else void useImage(job,index).catch(e=>notice(e.message,true));};actions.append(download,action);item.append(preview,prompt,actions);$('gallery').append(item);
-    if(media.kind==='image'){imageCount++;const button=document.createElement('button');button.type='button';button.setAttribute('aria-label','Use image: '+job.prompt.slice(0,60));const thumbnail=document.createElement('img');thumbnail.src=preview.src;thumbnail.alt=job.prompt.slice(0,120);button.append(thumbnail);button.onclick=()=>void useImage(job,index).catch(e=>notice(e.message,true));$('pickerImages').append(button);}}
+    const prompt=document.createElement('p');prompt.textContent=job.prompt;const actions=document.createElement('div');actions.className='actions';const download=document.createElement('a');download.className='button subtle';download.textContent='↓ Download';download.href=preview.src+'?download';download.download='';const action=document.createElement('button');action.type='button';action.className='button primary';action.textContent=media.kind==='video'?'+ Extend Video':'Use image';action.onclick=()=>{if(media.kind==='video'){state.current={job,index};void extendCurrent();}else void applyImage(job,index).catch(e=>notice(e.message,true));};actions.append(download,action);item.append(preview,prompt,actions);$('gallery').append(item);
+    if(media.kind==='image'){imageCount++;const button=document.createElement('button');button.type='button';button.setAttribute('aria-label','Use image: '+job.prompt.slice(0,60));const thumbnail=document.createElement('img');thumbnail.src=preview.src;thumbnail.alt=job.prompt.slice(0,120);button.append(thumbnail);button.onclick=()=>void applyImage(job,index).catch(e=>notice(e.message,true));$('pickerImages').append(button);}}
   if(!outputs.length){const text=document.createElement('p');text.className='hint';text.textContent='No creations saved yet. Finished videos will be archived here before they become downloadable.';$('gallery').append(text);}
   $('pickerEmpty').hidden=imageCount>0;
   const pending=result.jobs.find(j=>j.backend==='proxy'&&!['complete','failed'].includes(j.status));if(resume&&pending&&!state.busy){
@@ -176,7 +203,7 @@ $('boost').onchange=()=>{state.workflowId='default';state.loraId='';state.mode=$
 $('randomSeed').onchange=applyCapabilities;$('generationForm').addEventListener('submit',generate);
 $('loopVideo').onchange=()=>{$('videoPlayer').loop=$('loopVideo').checked;};
 $('fullscreen').onclick=()=>{$('videoPlayer').requestFullscreen?.().catch(()=>notice('Fullscreen is unavailable on this device. Use the player controls.'));};
-$('extend').onclick=()=>void extendCurrent();$('checkConnection').onclick=()=>void checkConnection();$('refreshGallery').onclick=()=>void refreshGallery();
+$('extend').onclick=()=>void extendCurrent();$('checkConnection').onclick=()=>void checkConnection();$('refreshGallery').onclick=()=>void refreshGallery();$('abandon').onclick=()=>void abandonJob();
 $('provider').addEventListener('change',()=>{
   if(state.busy||state.unresolved){$('provider').value=state.provider;return;}
   state.provider=$('provider').value;state.workflowId='default';state.loraId='';state.instanceStatus=null;
@@ -216,7 +243,8 @@ async function changeInstance(action){
   const provider=state.provider,status=state.instanceStatus;
   if(state.instanceBusy||!status?.configured)return;
   const label=providerLabels[provider];
-  if(!window.confirm((action==='start'?'Start ':'Stop ')+label+' instance “'+status.name+'”? '+(action==='start'?'GPU usage charges may begin.':'Only do this after your video is safely archived. Storage charges may continue.')))return;
+  const target=[status.name,status.machineType,status.zone].filter(Boolean).join(' · ');
+  if(!window.confirm((action==='start'?'Start ':'Stop ')+label+' instance “'+target+'”? '+(action==='start'?'GPU usage charges may begin.':'Only do this after your video is safely archived. Storage charges may continue.')))return;
   state.instanceBusy=true;instanceControls();
   try{
     const result=await api('/api/instances',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider,action,confirm:provider+':'+action})});

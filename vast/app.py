@@ -22,7 +22,7 @@ from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from workflow_readiness import missing_requirements, fixed_controls
-from creative_catalog import read_catalog, resolve_workflow, resolve_lora, usable_loras, lora_slots
+from creative_catalog import read_catalog, resolve_workflow, resolve_lora, usable_loras, lora_slots, lora_choices, assert_workflow_mode
 
 DATA = Path(os.environ.get('JOSHBOX_DATA_DIR', '/workspace/joshbox-data'))
 DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -37,7 +37,9 @@ if urlparse(COMFY).hostname not in ('127.0.0.1', 'localhost', '::1'):
     raise RuntimeError('The wrapper must connect to local ComfyUI.')
 TOKEN = os.environ.get('VIDEO_PROXY_TOKEN', '')
 tasks: dict[str, asyncio.Task] = {}
-MODELS = {'minimax_h3': 'MINIMAX', 'wan22_14b': 'WAN14', 'wan22_5b': 'WAN5', 'ltx13b': 'LTX13', 'ltx23': 'LTX23', 'hunyuan15': 'HUNYUAN15'}
+# ltx23 is intentionally absent: there is no shipped workflow or model pack for
+# it, so accepting it produced a guaranteed 503 after validation.
+MODELS = {'minimax_h3': 'MINIMAX', 'wan22_14b': 'WAN14', 'wan22_5b': 'WAN5', 'ltx13b': 'LTX13', 'hunyuan15': 'HUNYUAN15'}
 
 class Settings(BaseModel):
     request_id: UUID
@@ -108,9 +110,24 @@ def template_for(mode, model='minimax_h3', workflow_id='default'):
     if '"$prompt"' not in text or '"$image"' not in text: raise HTTPException(503, 'Map the workflow prompt and starting image inputs first.')
     return graph
 
-def workflow(settings, image):
+async def workflow(settings, image):
     graph = template_for(settings.mode, settings.model, settings.workflow_id)
-    lora_values = resolve_lora(read_catalog(), settings.model, graph, settings.lora_id, settings.lora_strength)
+    catalog = read_catalog()
+    # A Fast-only LoRA (M3_V1/turbo family) must never be served by Quality,
+    # including when the operator baked it into the graph instead of a slot.
+    assert_workflow_mode(catalog, graph, settings.model, settings.mode)
+    installed = None
+    if settings.lora_id:
+        # Async on purpose: this runs inside the event loop that also streams
+        # job status, so a blocking client would stall progress updates.
+        try:
+            async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+                response = await client.get(COMFY + '/object_info')
+                response.raise_for_status()
+                installed = lora_choices(response.json())
+        except Exception:
+            raise HTTPException(503, 'Could not verify installed LoRAs with ComfyUI.')
+    lora_values = resolve_lora(catalog, settings.model, settings.mode, graph, settings.lora_id, settings.lora_strength, installed)
     for key, value in fixed_controls(graph).items():
         if getattr(settings, key) != value:
             raise HTTPException(422, f'This workflow fixes {key} at {value}.')
@@ -118,7 +135,7 @@ def workflow(settings, image):
     if h3 and (settings.fps != 24 or (settings.frames - 5) % 17): raise HTTPException(422, 'Native H3 requires 24 FPS and a 17k+5 frame count (124, 243, or 362 for about 5, 10, or 15 seconds).')
     grid = 16 if settings.model == 'hunyuan15' else 32
     if settings.width % grid or settings.height % grid: raise HTTPException(422, f'Dimensions must be multiples of {grid}.')
-    if settings.model in ('ltx13b', 'ltx23') and (settings.frames - 1) % 8:
+    if settings.model == 'ltx13b' and (settings.frames - 1) % 8:
         raise HTTPException(422, 'LTX requires an 8k+1 frame count.')
     if settings.model in ('wan22_14b','wan22_5b','hunyuan15') and (settings.frames - 1) % 4:
         raise HTTPException(422, 'This video model requires a 4k+1 frame count.')
@@ -184,7 +201,7 @@ async def run_job(job, graph=None, upload=None):
                 if graph is not None:
                     response = await client.post(COMFY + '/upload/image', files={'image': upload}, data={'overwrite': 'false'}); response.raise_for_status(); info = response.json()
                     image = (info.get('subfolder', '') + '/' + info['name']).lstrip('/')
-                    graph = workflow(Settings(**job['settings']), image)
+                    graph = await workflow(Settings(**job['settings']), image)
                     submitted = True
                     response = await client.post(COMFY + '/prompt', json={'prompt': graph, 'client_id': job['id']})
                     if response.status_code in (400, 401, 403, 404, 422): update(job, 'error', status='failed', message='ComfyUI rejected the workflow. Verify its installed models and inputs.'); return
@@ -196,6 +213,7 @@ async def run_job(job, graph=None, upload=None):
                     if not pid: update(job, 'error', status='uncertain', message='Submission is unconfirmed. Check the GPU queue before retrying.'); return
                     update(job, 'status', status='queued', prompt_id=pid, message='Recovered the existing GPU job.')
                 deadline = time.monotonic() + 6*3600
+                misses = 0
                 while time.monotonic() < deadline:
                     if ws:
                         try:
@@ -210,7 +228,15 @@ async def run_job(job, graph=None, upload=None):
                         except asyncio.TimeoutError: pass
                         except Exception: await ws.close(); ws = None
                     else: await asyncio.sleep(2)
-                    response = await client.get(COMFY + '/history/' + job['prompt_id']); response.raise_for_status(); entry = response.json().get(job['prompt_id'])
+                    try:
+                        response = await client.get(COMFY + '/history/' + job['prompt_id']); response.raise_for_status(); entry = response.json().get(job['prompt_id'])
+                        misses = 0
+                    except (httpx.HTTPError, ValueError, OSError):
+                        # One ComfyUI blip must not end a long render. Only
+                        # consecutive failures give up, and they back off.
+                        misses += 1
+                        if misses >= 15: raise
+                        await asyncio.sleep(min(10, 2 * misses)); continue
                     if entry and (entry.get('status', {}).get('completed') or entry.get('status', {}).get('status_str') == 'error'):
                         await archive(client, job, entry); return
                 update(job, 'error', status='uncertain', message='The monitor timed out. The GPU job may still be running; do not resubmit.')
@@ -257,14 +283,14 @@ async def capabilities():
                 missing = missing_requirements(graph, object_info)
                 controls = [key for key in ('width','height','frames','fps','steps','seed','negative','motion_bucket','motion_scale') if ('"$' + key + '"') in text]
                 modes[mode] = {'ready': not missing, 'missing': missing, 'fixed': fixed_controls(graph), 'controls': controls, 'h3': any(n['class_type']=='MiniMaxH3ImageToVideo' for n in graph.values())}
-                workflow_options.append({'id':'default','model':model,'mode':mode,'name':'Default '+mode.title(),'ready':not missing,'loras':usable_loras(catalog,model,graph,object_info)})
+                workflow_options.append({'id':'default','model':model,'mode':mode,'name':'Default '+mode.title(),'ready':not missing,'loras':usable_loras(catalog,model,mode,graph,object_info)})
             except HTTPException: modes[mode] = {'ready': False, 'controls': []}
         profiles[model] = modes
     for entry in catalog['workflows']:
         try:
             graph=template_for(entry['mode'],entry['model'],entry['id'])
             missing=missing_requirements(graph,object_info)
-            available_loras=usable_loras(catalog,entry['model'],graph,object_info)
+            available_loras=usable_loras(catalog,entry['model'],entry['mode'],graph,object_info)
             if lora_slots(graph):
                 if not available_loras: missing.append('No registered, installed LoRA for this loader.')
                 else:
@@ -279,7 +305,7 @@ async def capabilities():
 
 @app.post('/api/generate', dependencies=[Depends(auth)])
 async def generate(request: Request):
-    if int(request.headers.get('content-length', '0')) > 14*1024**2: raise HTTPException(413, 'Image exceeds the upload limit.')
+    if int(request.headers.get('content-length', '0')) > 4_400_000: raise HTTPException(413, 'Image exceeds the 4 MB upload limit.')
     form = await request.form()
     try:
         try: settings = Settings.model_validate_json(str(form['settings']))
@@ -291,11 +317,11 @@ async def generate(request: Request):
             job = json.loads(existing['data'])
             if job['status'] not in ('complete','failed'): start_task(job)
         else:
-            graph = workflow(settings, 'pending.png')
+            graph = await workflow(settings, 'pending.png')
             image = form.get('image')
             if not image or not hasattr(image, 'read'): raise HTTPException(422, 'Select a starting image.')
-            content = await image.read(12*1024**2 + 1)
-            if len(content) > 12*1024**2: raise HTTPException(413, 'Image exceeds 12 MB.')
+            content = await image.read(4_000_001)
+            if len(content) > 4_000_000: raise HTTPException(413, 'Image exceeds the 4 MB upload limit.')
             ext = 'png' if content.startswith(b'\x89PNG\r\n\x1a\n') else 'jpg' if content.startswith(b'\xff\xd8\xff') else 'webp' if content[:4]==b'RIFF' and content[8:12]==b'WEBP' else None
             if not ext: raise HTTPException(422, 'Use PNG, JPG, or WebP.')
             job = {'id': job_id, 'status': 'submitting', 'settings': settings.model_dump(mode='json'), 'revision': 0, 'event': 'status', 'step': 0, 'total': 0, 'node': '', 'media': [], 'logs': []}

@@ -46,3 +46,52 @@
 .creative-strength .field-label span{font-weight:400;color:#86cbd7}
 .creative-options>p{grid-column:1/-1;margin:0}
 @media(max-width:640px){.creative-options{grid-template-columns:1fr;padding:14px}.creative-strength,.creative-options>p{grid-column:1}.gpu-control-body{padding:14px}.gpu-control-actions .button{min-height:46px}.gpu-control-panel .panel-title{align-items:flex-start}}
+
+/* ── Mobile correctness pass ───────────────────────────────────────────────
+   These rules come last on purpose: they must beat the minified blocks above. */
+.monitor-actions{display:flex;justify-content:flex-end;margin-top:12px}
+.studio-header #checkConnection,.studio-header .status-badge{min-height:44px}
+.duration-picks>button{min-height:44px}
+.random-toggle,.loop-toggle{min-height:44px;display:inline-flex;align-items:center;gap:8px}
+
+@media(max-width:640px){
+  /* iOS zooms the page when a focused field is under 16px and does not zoom
+     back out, which left the fixed dock off-screen. Two earlier rules forced
+     13px here. */
+  .builder-fields input,.builder-fields select,.builder-fields textarea{font-size:16px}
+  .provider-field select{font-size:16px}
+  /* Five numeric fields in two columns squeezed to ~137px at 360px. */
+  .numeric-grid{grid-template-columns:1fr}
+  .numeric-field>div{flex-wrap:wrap;gap:6px}
+  .duration-picks{flex-wrap:wrap}
+  .duration-picks>button{min-height:44px}
+  /* 44px minimum touch targets. */
+  .random-toggle,.loop-toggle{min-height:44px;display:inline-flex;align-items:center;gap:8px;padding:8px 2px;font-size:13px}
+  .gallery-item .button{min-height:44px;font-size:13px}
+  .suggestions>button{min-height:44px}
+  .creative-strength>input,.numeric-field input[type=range]{height:44px}
+  .studio-header #checkConnection,.studio-header .status-badge{min-height:44px}
+  .gallery-item video,.gallery-item img{height:auto;aspect-ratio:16/9}
+  /* Crop a 9:16 portrait upload instead of the old fixed 177px box. */
+  .upload-zone{height:auto;aspect-ratio:9/16;max-height:240px}
+}
+
+/* The layout goes single-column below lg, so the thumb dock must exist there
+   too: between 801-1023px there was previously no navigation at all. */
+@media(max-width:1023px){
+  .app-wrap{padding-bottom:calc(98px + env(safe-area-inset-bottom))}
+  .mobile-dock{position:fixed;z-index:35;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;padding:9px max(12px,env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));background:#0b1423f5;border-top:1px solid #31465a;box-shadow:0 -12px 28px #040d1d88;backdrop-filter:blur(16px)}
+  .mobile-dock a{min-height:48px;display:flex;flex-direction:column;gap:3px;align-items:center;justify-content:center;border:1px solid transparent;border-radius:10px;color:#c4d9e9;font-size:11px;font-weight:600;text-decoration:none}
+  .mobile-dock a span{font-size:17px;line-height:1}
+  /* Keep the on-screen keyboard from covering the field being typed into. */
+  body:has(input:focus,textarea:focus,select:focus) .mobile-dock{display:none}
+  body:has(input:focus,textarea:focus,select:focus) .app-wrap{padding-bottom:calc(24px + env(safe-area-inset-bottom))}
+}
+
+/* Landscape phones have ~390px of height; the empty preview ate the screen. */
+@media(max-height:480px){
+  .empty-preview{height:180px}
+  .video-stage{min-height:0}
+  .intro{padding-top:12px;padding-bottom:12px}
+  .studio-dialog{padding:16px}
+}
