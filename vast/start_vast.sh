@@ -132,7 +132,7 @@ until port_healthy "$COMFY_PORT" /system_stats; do
 done
 ((comfy_owned)) && kill -0 "$comfy_pid" 2>/dev/null || true
 note 'ComfyUI is healthy. Starting the authenticated wrapper on port 8080…'
-(cd "$APP_DIR"; exec setsid "$APP_PYTHON" -u -m uvicorn app:app --host 0.0.0.0 --port 8080 --workers 1 --no-access-log --timeout-graceful-shutdown "$SHUTDOWN_TIMEOUT") > "$pipe_dir/app" 2>&1 & app_pid=$!
+(cd "$APP_DIR"; exec setsid "$APP_PYTHON" -u -m uvicorn app:app --host "${JOSHBOX_BIND_HOST:-0.0.0.0}" --port 8080 --workers 1 --no-access-log --timeout-graceful-shutdown "$SHUTDOWN_TIMEOUT") > "$pipe_dir/app" 2>&1 & app_pid=$!
 deadline=$((SECONDS + HEALTH_TIMEOUT))
 until curl --fail --silent --max-time 3 http://127.0.0.1:8080/healthz >/dev/null; do
   kill -0 "$app_pid" 2>/dev/null || die "Wrapper exited. See $LOG_DIR/app.log."
