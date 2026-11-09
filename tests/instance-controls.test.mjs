@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {managedProvider,instanceAction,gcpInstanceUrl,vastInstanceUrl,actionAllowed,isActiveJobStatus} from '../lib/instance-controls.mts';
+import {managedProvider,instanceAction,gcpInstanceUrl,vastInstanceUrl,actionAllowed,isActiveJobStatus,runtimeState,estimatedCostUsd} from '../lib/instance-controls.mts';
 
 test('only preconfigured provider types and start/stop actions are accepted',()=>{
   assert.equal(managedProvider('gcp'),'gcp');
@@ -27,4 +27,28 @@ test('transitional states fail closed; active jobs block stop',()=>{
   for(const status of ['submitting','queued','running','archiving','saving','uncertain'])assert.equal(isActiveJobStatus(status),true);
   assert.equal(isActiveJobStatus('complete'),false);
   assert.equal(isActiveJobStatus('failed'),false);
+});
+test('maximum runtime produces an auto-stop deadline and overdue flag',()=>{
+  const start='2026-11-09T20:00:00.000Z';
+  const at=(minutes)=>Date.parse(start)+minutes*60_000;
+  const early=runtimeState(start,at(30),90);
+  assert.equal(early.overdue,false);
+  assert.equal(early.elapsedMinutes,30);
+  assert.equal(early.autoStopAt,'2026-11-09T21:30:00.000Z');
+  const late=runtimeState(start,at(91),90);
+  assert.equal(late.overdue,true);
+  // A missing or invalid timestamp must not invent a deadline.
+  for(const value of [null,undefined,'not-a-date','']){
+    const state=runtimeState(value,at(10),90);
+    assert.equal(state.overdue,false);
+    assert.equal(state.autoStopAt,null);
+  }
+});
+test('cost estimate follows elapsed time at the hourly rate',()=>{
+  const start='2026-11-09T20:00:00.000Z';
+  const at=(minutes)=>Date.parse(start)+minutes*60_000;
+  assert.equal(estimatedCostUsd(start,at(60),1.15),1.15);
+  assert.equal(estimatedCostUsd(start,at(30),1.15),0.58);
+  assert.equal(estimatedCostUsd(start,at(30),0),0);
+  assert.equal(estimatedCostUsd(null,at(30),1.15),0);
 });

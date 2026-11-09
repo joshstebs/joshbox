@@ -219,8 +219,9 @@ $('loraStrength').addEventListener('input',()=>{$('loraStrengthLabel').textConte
 function instanceControls(status=null){
   const manage=state.provider==='gcp'||state.provider==='vast';
   $('refreshInstance').disabled=state.instanceBusy||!manage;
-  $('startInstance').disabled=state.instanceBusy||!manage||!status?.configured||!['TERMINATED','stopped'].includes(status.status);
-  $('stopInstance').disabled=state.instanceBusy||!manage||!['RUNNING','running'].includes(status?.status);
+  // The server decides what is legal; the browser no longer hardcodes states.
+  $('startInstance').disabled=state.instanceBusy||!manage||!status?.configured||status?.canStart!==true;
+  $('stopInstance').disabled=state.instanceBusy||!manage||status?.canStop!==true;
 }
 async function checkInstance(){
   const provider=state.provider;
@@ -232,7 +233,12 @@ async function checkInstance(){
     state.instanceStatus=result;
     $('instanceStatus').textContent=result.configured?result.status:'Not configured';
     $('instanceDescription').textContent=result.configured?result.name+' · '+providerLabels[provider]:'Add this instance’s ID and private API credentials in the JoshBox server configuration.';
-    $('instanceCost').textContent=result.hourlyUsd!=null?'Reported compute rate: USD '+result.hourlyUsd.toFixed(3)+'/hr. Storage charges may continue while stopped.':'Starting an instance may incur charges. Stopped instances can still incur storage costs.';
+    const facts=[];
+    if(result.estimatedHourlyUsd!=null)facts.push('≈$'+result.estimatedHourlyUsd.toFixed(2)+'/hr');
+    if(result.elapsedMinutes>0)facts.push(result.elapsedMinutes+' min running');
+    if(result.estimatedCostUsd>0)facts.push('≈$'+result.estimatedCostUsd.toFixed(2)+' spent');
+    if(result.autoStopAt)facts.push('auto-stop '+new Date(result.autoStopAt).toLocaleTimeString()+' ('+result.maxRuntimeMinutes+' min max)');
+    $('instanceCost').textContent=(result.autoStopped?result.message+' ':'')+(facts.length?facts.join(' · ')+'. ':'')+'Storage charges may continue while stopped.';
     instanceControls(result);
   }catch(e){
     if(provider!==state.provider)return;
