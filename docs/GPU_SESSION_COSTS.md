@@ -33,6 +33,11 @@ GCP_DISK_GB           GCP_DISK_USD_PER_GB_MONTH
 `down` refuses to delete NAT while another VM in the same region is not
 TERMINATED, so a second box is never cut off by mistake.
 
+`up` starts the VM **before** creating NAT. If the zone is out of L4 capacity
+(`ZONE_RESOURCE_POOL_EXHAUSTED`), nothing is started and no NAT is created, so a
+stockout cannot leave billable resources behind. It reports the stockout plainly
+instead of a raw gcloud stack.
+
 ## Why not just delete NAT permanently?
 
 A VM with no external IP has no outbound route without NAT. Starting it with
