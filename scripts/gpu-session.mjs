@@ -134,17 +134,32 @@ function waitForStatus(targets, timeoutMinutes) {
   return instanceStatus();
 }
 
+function startInstance(status) {
+  if (status === 'RUNNING' || status === 'STAGING') return;
+  console.log(`starting ${config.instance}`);
+  try {
+    gcloud(['compute', 'instances', 'start', config.instance, `--zone=${config.zone}`,
+      `--project=${config.project}`, '--quiet']);
+  } catch (error) {
+    const text = error instanceof Error ? error.message : String(error);
+    if (/ZONE_RESOURCE_POOL_EXHAUSTED|resource_availability|stockout/i.test(text)) {
+      // Nothing was started, and NAT is deliberately not created until the VM
+      // exists, so a stockout leaves zero billable resources behind.
+      throw new Error(`No L4 capacity in ${config.zone} right now. Nothing was started and no NAT was created, so there is nothing to clean up. Try again later, or point GCP_INSTANCE_ZONE/GCP_INSTANCE_NAME at a VM in another zone.`);
+    }
+    throw error;
+  }
+  console.log(`waiting for RUNNING (was ${status})…`);
+  waitForStatus(['RUNNING'], 10);
+}
+
 function up() {
   const status = instanceStatus();
   if (status === 'MISSING') throw new Error(`Instance ${config.instance} does not exist.`);
+  // Start first: if the zone is out of capacity, no NAT is created and left
+  // billing for a GPU that never came up.
+  startInstance(status);
   ensureNat();
-  if (status !== 'RUNNING' && status !== 'STAGING') {
-    console.log(`starting ${config.instance}`);
-    gcloud(['compute', 'instances', 'start', config.instance, `--zone=${config.zone}`,
-      `--project=${config.project}`, '--quiet']);
-    console.log(`waiting for RUNNING (was ${status})…`);
-    waitForStatus(['RUNNING'], 10);
-  }
   console.log(`instance: ${instanceStatus()} · NAT present: ${natExists()}`);
   console.log('Next: open JoshBox, choose Google Cloud, confirm the workflow is ready.');
 }
