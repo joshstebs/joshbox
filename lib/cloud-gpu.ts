@@ -1,5 +1,6 @@
 import {bindings,ApiError} from './server';
 import {gcpInstanceUrl,vastInstanceUrl,actionAllowed,runtimeState,estimatedCostUsd,type ManagedProvider,type InstanceAction} from './instance-controls.mts';
+import {wifConfig,wifStsBody,type WifConfig} from './wif.mts';
 
 type GpuStatus={
   provider:ManagedProvider;configured:boolean;name:string;status:string;hourlyUsd:number|null;
@@ -19,16 +20,49 @@ function runtimeLimits(){
 const b64url=(bytes:Uint8Array)=>btoa(String.fromCharCode(...bytes)).replace(/=/g,'').replaceAll('+','-').replaceAll('/','_');
 function gcpEnv(){
   const env=bindings();
-  if(!env.GCP_INSTANCE_PROJECT||!env.GCP_INSTANCE_ZONE||!env.GCP_INSTANCE_NAME||!env.GCP_SERVICE_ACCOUNT_JSON)return null;
-  return {project:env.GCP_INSTANCE_PROJECT,zone:env.GCP_INSTANCE_ZONE,name:env.GCP_INSTANCE_NAME,json:env.GCP_SERVICE_ACCOUNT_JSON};
+  if(!env.GCP_INSTANCE_PROJECT||!env.GCP_INSTANCE_ZONE||!env.GCP_INSTANCE_NAME)return null;
+  return {project:env.GCP_INSTANCE_PROJECT,zone:env.GCP_INSTANCE_ZONE,name:env.GCP_INSTANCE_NAME,json:env.GCP_SERVICE_ACCOUNT_JSON||null};
+}
+
+function hasGcpAuth(){
+  const env=bindings();
+  return !!env.GCP_SERVICE_ACCOUNT_JSON||!!wifConfig(env);
+}
+
+async function federatedToken(wif:NonNullable<WifConfig>):Promise<string>{
+  let sts:Response;
+  try{
+    sts=await fetch('https://sts.googleapis.com/v1/token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(wifStsBody(wif)),signal:AbortSignal.timeout(15000)});
+  }catch{throw new ApiError('Google Cloud token exchange did not respond.',502);}
+  const federated=await sts.json().catch(()=>({})) as {access_token?:string};
+  if(!sts.ok||!federated.access_token)throw new ApiError('Google Cloud rejected the Vercel identity. Check the workload identity provider audience.',502,sts.status);
+  let generated:Response;
+  try{
+    generated=await fetch('https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/'+wif.account+':generateAccessToken',{
+      method:'POST',headers:{Authorization:'Bearer '+federated.access_token,'Content-Type':'application/json'},
+      body:JSON.stringify({scope:['https://www.googleapis.com/auth/compute'],lifetime:'900s'}),signal:AbortSignal.timeout(15000),
+    });
+  }catch{throw new ApiError('Google Cloud credential service did not respond.',502);}
+  const result=await generated.json().catch(()=>({})) as {accessToken?:string};
+  if(!generated.ok||!result.accessToken)throw new ApiError('Google Cloud refused the instance-control service account. Check its Workload Identity binding.',502,generated.status);
+  return result.accessToken;
 }
 function vastEnv(){
   const env=bindings();
   if(!env.VAST_API_KEY||!env.VAST_INSTANCE_ID)return null;
   return {key:env.VAST_API_KEY,id:env.VAST_INSTANCE_ID};
 }
-export function gpuConfigured(provider:ManagedProvider){return provider==='gcp'?!!gcpEnv():!!vastEnv();}
-async function gcpToken(json:string):Promise<string>{
+export function gpuConfigured(provider:ManagedProvider){return provider==='gcp'?!!gcpEnv()&&hasGcpAuth():!!vastEnv();}
+async function gcpToken(json:string|null):Promise<string>{
+  if(!json){
+    const wif=wifConfig({
+      GCP_WIF_PROVIDER:process.env.GCP_WIF_PROVIDER,
+      GCP_WIF_SERVICE_ACCOUNT:process.env.GCP_WIF_SERVICE_ACCOUNT,
+      VERCEL_OIDC_TOKEN:process.env.VERCEL_OIDC_TOKEN,
+    });
+    if(!wif)throw new ApiError('Google Cloud instance control needs a service account key or Vercel OIDC federation.',503);
+    return federatedToken(wif);
+  }
   let account:{client_email?:string;private_key?:string;type?:string;project_id?:string};
   try{account=JSON.parse(json);}catch{throw new ApiError('Google Cloud service account secret is invalid.',503);}
   if(account.type!=='service_account'||!account.client_email||!account.private_key)throw new ApiError('Google Cloud needs a service account credential.',503);
