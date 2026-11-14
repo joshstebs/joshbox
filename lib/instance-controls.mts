@@ -48,3 +48,17 @@ export function estimatedCostUsd(startedAt:string|null|undefined,now:number,hour
   // The epsilon keeps binary-float artefacts from rounding 0.575 down to 0.57.
   return Math.round(((now-start)/3_600_000)*hourlyUsd*100+1e-9)/100;
 }
+
+/** Accept a recurring Compute Engine stop policy within the Studio budget. */
+export function gcpRuntimeGuard(instance:Record<string,unknown>, maxMinutes:number){
+  const scheduling=instance.scheduling as {instanceTerminationAction?:unknown;maxRunDuration?:{seconds?:unknown;nanos?:unknown}}|undefined;
+  const raw=scheduling?.maxRunDuration?.seconds;
+  const seconds=typeof raw==='number'||(typeof raw==='string'&&/^\d+$/.test(raw))?Number(raw):NaN;
+  const nanos=scheduling?.maxRunDuration?.nanos??0;
+  const configured=scheduling?.instanceTerminationAction==='STOP'&&Number.isSafeInteger(seconds)&&seconds>=30&&
+    typeof nanos==='number'&&Number.isInteger(nanos)&&nanos>=0&&nanos<1e9&&seconds+nanos/1e9<=maxMinutes*60;
+  const resource=instance.resourceStatus as {terminationTimestamp?:unknown}|undefined;
+  const rawDeadline=resource?.terminationTimestamp;
+  const deadline=typeof rawDeadline==='string'?Date.parse(rawDeadline):NaN;
+  return {configured,deadline:instance.status==='RUNNING'&&Number.isFinite(deadline)?new Date(deadline).toISOString():null};
+}

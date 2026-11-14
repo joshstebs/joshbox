@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {managedProvider,instanceAction,gcpInstanceUrl,vastInstanceUrl,actionAllowed,isActiveJobStatus,runtimeState,estimatedCostUsd} from '../lib/instance-controls.mts';
+import {managedProvider,instanceAction,gcpInstanceUrl,vastInstanceUrl,actionAllowed,gcpRuntimeGuard,isActiveJobStatus,runtimeState,estimatedCostUsd} from '../lib/instance-controls.mts';
 
 test('only preconfigured provider types and start/stop actions are accepted',()=>{
   assert.equal(managedProvider('gcp'),'gcp');
@@ -51,4 +51,17 @@ test('cost estimate follows elapsed time at the hourly rate',()=>{
   assert.equal(estimatedCostUsd(start,at(30),1.15),0.58);
   assert.equal(estimatedCostUsd(start,at(30),0),0);
   assert.equal(estimatedCostUsd(null,at(30),1.15),0);
+});
+
+test('GCP Studio start requires a recurring STOP policy within its runtime budget',()=>{
+  const schedule={instanceTerminationAction:'STOP',maxRunDuration:{seconds:'5400'}};
+  assert.deepEqual(gcpRuntimeGuard({status:'TERMINATED',scheduling:schedule},90),{configured:true,deadline:null});
+  for(const scheduling of [undefined,{...schedule,instanceTerminationAction:'DELETE'},
+    {instanceTerminationAction:'STOP',terminationTime:'2026-11-14T08:00:00Z'},
+    {...schedule,maxRunDuration:{seconds:'5400',nanos:1}},
+    {...schedule,maxRunDuration:{seconds:'NaN'}}]){
+    assert.equal(gcpRuntimeGuard({status:'TERMINATED',scheduling},90).configured,false);
+  }
+  const result=gcpRuntimeGuard({status:'RUNNING',scheduling:schedule,resourceStatus:{terminationTimestamp:'2026-11-14T08:00:00Z'}},90);
+  assert.equal(result.deadline,'2026-11-14T08:00:00.000Z');
 });

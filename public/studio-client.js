@@ -216,6 +216,7 @@ $('chooseGallery').onclick=()=>{$('imagePicker').showModal();};$('closePicker').
 $('workflowPicker').addEventListener('change',()=>{state.workflowId=$('workflowPicker').value;state.loraId='';applyCapabilities();});
 $('loraPicker').addEventListener('change',()=>{state.loraId=$('loraPicker').value;applyCapabilities();});
 $('loraStrength').addEventListener('input',()=>{$('loraStrengthLabel').textContent=Number($('loraStrength').value).toFixed(2);});
+let instanceRequest=0;
 function instanceControls(status=null){
   const manage=state.provider==='gcp'||state.provider==='vast';
   $('refreshInstance').disabled=state.instanceBusy||!manage;
@@ -224,12 +225,15 @@ function instanceControls(status=null){
   $('stopInstance').disabled=state.instanceBusy||!manage||status?.canStop!==true;
 }
 async function checkInstance(){
+  const request=++instanceRequest;
   const provider=state.provider;
+  state.instanceStatus=null;
+  $('instanceCost').textContent='';
   if(provider==='default'){$('instanceStatus').textContent='Select a managed GPU';$('instanceDescription').textContent='Select Google Cloud or Vast.ai to manage an existing instance.';state.instanceStatus=null;instanceControls();return;}
   $('instanceStatus').textContent='Checking '+providerLabels[provider]+'…';instanceControls();
   try{
     const result=await api('/api/instances?provider='+encodeURIComponent(provider));
-    if(provider!==state.provider)return;
+    if(request!==instanceRequest||provider!==state.provider)return;
     state.instanceStatus=result;
     $('instanceStatus').textContent=result.configured?result.status:'Not configured';
     $('instanceDescription').textContent=result.configured?result.name+' · '+providerLabels[provider]:'Add this instance’s ID and private API credentials in the JoshBox server configuration.';
@@ -237,11 +241,18 @@ async function checkInstance(){
     if(result.estimatedHourlyUsd!=null)facts.push('≈$'+result.estimatedHourlyUsd.toFixed(2)+'/hr');
     if(result.elapsedMinutes>0)facts.push(result.elapsedMinutes+' min running');
     if(result.estimatedCostUsd>0)facts.push('≈$'+result.estimatedCostUsd.toFixed(2)+' spent');
-    if(result.autoStopAt)facts.push('auto-stop '+new Date(result.autoStopAt).toLocaleTimeString()+' ('+result.maxRuntimeMinutes+' min max)');
+    if(provider==='gcp'&&result.status==='RUNNING'){
+      if(result.runtimeGuard?.deadline)facts.push('Google Cloud shutdown '+new Date(result.runtimeGuard.deadline).toLocaleTimeString());
+      else facts.push('Google Cloud shutdown deadline unavailable');
+      if(result.autoStopAt)facts.push('Studio checks for overdue idle VM after '+new Date(result.autoStopAt).toLocaleTimeString());
+    }
+    if(provider==='gcp'&&result.status==='TERMINATED'){
+      facts.push(result.startBlockedReason||'If dedicated NAT was removed, restore it during the GPU session using the GCP runbook');
+    }
     $('instanceCost').textContent=(result.autoStopped?result.message+' ':'')+(facts.length?facts.join(' · ')+'. ':'')+'Storage charges may continue while stopped.';
     instanceControls(result);
   }catch(e){
-    if(provider!==state.provider)return;
+    if(request!==instanceRequest||provider!==state.provider)return;
     $('instanceStatus').textContent='Status unavailable';$('instanceDescription').textContent=e.message;state.instanceStatus=null;instanceControls();
   }
 }

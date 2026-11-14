@@ -1,11 +1,12 @@
 import {bindings,ApiError} from './server';
-import {gcpInstanceUrl,vastInstanceUrl,actionAllowed,runtimeState,estimatedCostUsd,type ManagedProvider,type InstanceAction} from './instance-controls.mts';
+import {gcpInstanceUrl,vastInstanceUrl,actionAllowed,gcpRuntimeGuard,runtimeState,estimatedCostUsd,type ManagedProvider,type InstanceAction} from './instance-controls.mts';
 import {wifConfig,wifStsBody,type WifConfig} from './wif.mts';
 
 type GpuStatus={
   provider:ManagedProvider;configured:boolean;name:string;status:string;hourlyUsd:number|null;
   zone?:string;machineType?:string;message?:string;
   startedAt?:string|null;autoStopAt?:string|null;maxRuntimeMinutes?:number;elapsedMinutes?:number;
+  runtimeGuard?:ReturnType<typeof gcpRuntimeGuard>;startBlockedReason?:string;
   estimatedHourlyUsd?:number|null;estimatedCostUsd?:number;canStart?:boolean;canStop?:boolean;
 };
 
@@ -133,14 +134,17 @@ export async function gpuStatus(provider:ManagedProvider):Promise<GpuStatus>{
     const status=String(result.status||'unknown');
     const startedAt=typeof result.lastStartTimestamp==='string'?result.lastStartTimestamp:null;
     const runtime=runtimeState(startedAt,Date.now(),limits.maxRuntimeMinutes);
+    const runtimeGuard=gcpRuntimeGuard(result,limits.maxRuntimeMinutes);
     return {
+      runtimeGuard,
+      ...(!runtimeGuard.configured?{startBlockedReason:'Set a recurring Compute Engine STOP limit of '+limits.maxRuntimeMinutes+' minutes or less before starting from Studio.'}:{}),
       provider,configured:true,name:String(result.name||'Google Cloud VM'),status,hourlyUsd:null,
       zone:env?.zone,machineType:machine?machine.split('/').pop():undefined,
       startedAt:runtime.startedAt,autoStopAt:runtime.autoStopAt,maxRuntimeMinutes:limits.maxRuntimeMinutes,
       elapsedMinutes:status==='RUNNING'?runtime.elapsedMinutes:0,
       estimatedHourlyUsd:limits.hourly,
       estimatedCostUsd:status==='RUNNING'?estimatedCostUsd(runtime.startedAt,Date.now(),limits.hourly):0,
-      canStart:actionAllowed('gcp','start',status),canStop:actionAllowed('gcp','stop',status),
+      canStart:runtimeGuard.configured&&actionAllowed('gcp','start',status),canStop:actionAllowed('gcp','stop',status),
     };
   }
   const response=await vastRequest();
@@ -166,8 +170,9 @@ export async function gpuStatus(provider:ManagedProvider):Promise<GpuStatus>{
 export async function gpuChange(provider:ManagedProvider,action:InstanceAction){
   const status=await gpuStatus(provider);
   if(!status.configured)throw new ApiError('Instance controls are not configured.',503);
+  if(provider==='gcp'&&action==='start'&&status.startBlockedReason)throw new ApiError(status.startBlockedReason,409);
   if(!actionAllowed(provider,action,status.status))throw new ApiError('The instance is '+status.status+'. Refresh its status before trying this action.',409);
   if(provider==='gcp')await gcpRequest(action);
   else await vastRequest(action);
-  return {provider,action,accepted:true,message:action==='start'?'Start requested. The GPU and JoshBox workflow may need time to initialize.':'Stop requested. Storage charges may continue.'};
+  return {provider,action,accepted:true,message:action==='start'?(provider==='gcp'?'Start requested. If dedicated NAT was removed, restore it from the GCP runbook and recheck the Studio connection.':'Start requested. The GPU and JoshBox workflow may need time to initialize.'):'Stop requested. Storage charges may continue.'};
 }

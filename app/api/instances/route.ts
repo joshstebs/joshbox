@@ -26,7 +26,7 @@ export async function GET(request:Request){
       if((await blockingJobs(user)).length===0){
         await gpuChange(provider,'stop');
         status=await gpuStatus(provider);
-        return Response.json({...status,autoStopped:true,message:'Maximum runtime reached. The instance was stopped to cap charges.'},{headers:{'Cache-Control':'private, no-store'}});
+        return Response.json({...status,autoStopped:true,message:status.status==='TERMINATED'?'Maximum runtime reached. The instance stopped.':'Maximum runtime reached. A stop was requested.'},{headers:{'Cache-Control':'private, no-store'}});
       }
     }
     return Response.json(status,{headers:{'Cache-Control':'private, no-store'}});
