@@ -18,6 +18,25 @@ curl -fsS --max-time 5 http://127.0.0.1:8080/healthz >/dev/null || {
 }
 
 token="${CF_TUNNEL_TOKEN:-}"
+# A root/owner-only file is safer than pasting a credential into a shell
+# command or an agent chat. The file is operator-provided, not committed.
+if [[ -z "$token" && -n "${CF_TUNNEL_TOKEN_FILE:-}" ]]; then
+  token_file="$CF_TUNNEL_TOKEN_FILE"
+  if [[ ! -f "$token_file" || -L "$token_file" || ! -r "$token_file" ]]; then
+    echo "Tunnel token file is missing, unreadable, or a symlink. No changes made." >&2
+    exit 2
+  fi
+  if [[ "$(stat -c %u "$token_file")" != "$(id -u)" ]]; then
+    echo "Tunnel token file must be owned by the current user. No changes made." >&2
+    exit 2
+  fi
+  mode="$(stat -c %a "$token_file")"
+  if [[ ! "$mode" =~ ^[0-7]{3,4}$ ]] || (( (8#$mode & 077) != 0 )); then
+    echo "Tunnel token file must not be accessible by group or others. No changes made." >&2
+    exit 2
+  fi
+  IFS= read -r token < "$token_file" || [[ -n "$token" ]]
+fi
 if [[ -z "$token" ]]; then
   [[ -t 0 ]] || { echo "Run interactively or supply CF_TUNNEL_TOKEN privately." >&2; exit 2; }
   read -rs -p "Paste the JoshBox GCP Tunnel token from Cloudflare Zero Trust (hidden): " token
@@ -71,6 +90,6 @@ if ! sudo systemctl is-active --quiet joshbox-gcp-tunnel.service; then
   echo "Dedicated tunnel did not stay active. Inspect: sudo journalctl -u joshbox-gcp-tunnel -n 30" >&2
   exit 1
 fi
-printf 'Cloudflare Tunnel service installed. Endpoint: https://gcp-gpu.syllabiq.ca\n'
+printf 'Cloudflare Tunnel service installed using identity-verified token. Endpoint: https://gcp-gpu.syllabiq.ca\n'
 printf 'GCP ComfyUI stays local. Verify tunnel with: curl -fsS https://gcp-gpu.syllabiq.ca/healthz\n'
 printf 'If unhealthy: sudo journalctl -u joshbox-gcp-tunnel -n 30\n'
