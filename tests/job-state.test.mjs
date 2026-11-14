@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   statusFromRemote, isTerminal, isExpired, isBlockingJobStatus,
+  jobProvider, blocksProvider,
   pollDelay, MAX_POLL_FAILURES, STALE_JOB_MS, STOP_GUARD_MS,
   ARCHIVE_BUDGET_MS, FUNCTION_CEILING_MS,
 } from '../lib/job-state.mts';
@@ -64,6 +65,24 @@ test('the two-hour guard blocks recent work and releases stale work', () => {
   assert.equal(isBlockingJobStatus('uncertain', at(119), now), true);
   assert.equal(isBlockingJobStatus('uncertain', at(121), now), false);
   assert.equal(isBlockingJobStatus('submitting', at(121), now), false);
+});
+
+test('only work on that provider can hold its instance open', () => {
+  assert.equal(jobProvider('proxy:gcp:abc'), 'gcp');
+  assert.equal(jobProvider('proxy:vast:abc'), 'vast');
+  assert.equal(jobProvider('proxy:abc'), 'default');
+  assert.equal(jobProvider('prompt-id'), null);
+  assert.equal(jobProvider(undefined), null);
+  // An explicitly other provider is the only case that must not block: a Vast
+  // render cannot be allowed to disable the GCP spend ceiling.
+  assert.equal(blocksProvider('proxy:vast:abc', 'gcp'), false);
+  assert.equal(blocksProvider('proxy:gcp:abc', 'vast'), false);
+  assert.equal(blocksProvider('proxy:gcp:abc', 'gcp'), true);
+  assert.equal(blocksProvider('proxy:vast:abc', 'vast'), true);
+  // Untyped work may be using the same wrapper, so it blocks both.
+  assert.equal(blocksProvider('proxy:abc', 'gcp'), true);
+  assert.equal(blocksProvider('proxy:abc', 'vast'), true);
+  assert.equal(blocksProvider('prompt-id', 'gcp'), true);
 });
 
 test('expiry applies to every unfinished state but never to a terminal one', () => {

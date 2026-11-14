@@ -52,6 +52,24 @@ export function isBlockingJobStatus(status: string, updatedAt: number, now = Dat
   return now - updatedAt <= STOP_GUARD_MS;
 }
 
+/** Which managed GPU a job runs on, from its remote id (see `visibleJob`). */
+export function jobProvider(remoteId: unknown): 'gcp' | 'vast' | 'default' | null {
+  if (typeof remoteId !== 'string' || !remoteId.startsWith('proxy:')) return null;
+  if (remoteId.startsWith('proxy:gcp:')) return 'gcp';
+  if (remoteId.startsWith('proxy:vast:')) return 'vast';
+  return 'default';
+}
+
+/** True when an unfinished job could still be running on this provider's GPU.
+ *  A job with no explicit provider (legacy `proxy:` or direct ComfyUI) blocks
+ *  every provider, because it may be using the same wrapper; only a job that
+ *  names a different provider is excluded. That keeps a Vast render from
+ *  disabling the spend ceiling on a GCP instance. */
+export function blocksProvider(remoteId: unknown, provider: 'gcp' | 'vast'): boolean {
+  const owner = jobProvider(remoteId);
+  return owner === null || owner === 'default' || owner === provider;
+}
+
 /** Poll cadence: gentle backoff with a ceiling, so a 40 minute render does not
  * hammer the API and a flaky network recovers instead of wedging the UI. */
 export function pollDelay(attempt: number): number {

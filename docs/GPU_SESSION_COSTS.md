@@ -16,8 +16,8 @@ runs**, not while it is stopped. That is the saving this script captures.
 ## Usage
 
 ```bash
-pnpm gpu:up        # creates NAT if missing, starts the VM, waits for RUNNING
-pnpm gpu:down      # stops the VM, waits for TERMINATED, deletes NAT + router
+pnpm gpu:up        # requires the STOP cap, creates NAT if missing, starts the VM
+pnpm gpu:down      # stops the VM, waits for TERMINATED, deletes only the NAT
 pnpm gpu:status    # shows state and the current idle cost
 pnpm gpu:snapshot  # one-off disk snapshot (billed; delete it yourself later)
 ```
@@ -30,13 +30,34 @@ GCP_NAT_ROUTER        GCP_NAT_NAME       GCP_NAT_NETWORK
 GCP_DISK_GB           GCP_DISK_USD_PER_GB_MONTH
 ```
 
-`down` refuses to delete NAT while another VM in the same region is not
-TERMINATED, so a second box is never cut off by mistake.
+`down` deletes the NAT only when it can confirm **both** facts: the instance is
+TERMINATED, and no other VM in the region is running. A failed listing counts as
+"could not confirm" and keeps the NAT. The router is never deleted — it is not
+billed while idle, and this script only knows the one NAT name it manages.
 
 `up` starts the VM **before** creating NAT. If the zone is out of L4 capacity
 (`ZONE_RESOURCE_POOL_EXHAUSTED`), nothing is started and no NAT is created, so a
 stockout cannot leave billable resources behind. It reports the stockout plainly
-instead of a raw gcloud stack.
+instead of a raw gcloud stack. It also refuses to start unless a recurring
+Compute Engine STOP limit is configured (see below).
+
+## Spend safeguards, and what they do not cover
+
+Starting the VM with `gcloud compute instances start` — as the recovery runbook
+does — **bypasses the Studio's Start check entirely**. Once that happens, only
+two things can end the bill:
+
+1. **Compute Engine's recurring STOP policy** (`--max-run-duration` plus
+   `--instance-termination-action=STOP`). This is the independent safeguard: it
+   is enforced by the hypervisor even when Vercel, the VM guest or the browser
+   is unavailable. Both `gpu:up` and the Studio's Start button refuse to proceed
+   without it.
+2. **Studio's idle-stop**, which runs only when the app polls
+   `GET /api/instances`. No polling, no stop. It also declines to stop while a
+   recent unfinished job for that provider exists.
+
+With no cap configured and no app polling, a VM started from `gcloud` bills
+until a human stops it. Treat the cap as required, not optional.
 
 ## Why not just delete NAT permanently?
 

@@ -62,6 +62,8 @@ APP_DIR=$APP_DIR
 APP_PYTHON=$APP_PYTHON
 JOSHBOX_DATA_DIR=$DATA_DIR
 JOSHBOX_BIND_HOST=127.0.0.1
+# Non-secret identity so /healthz proves the public route reaches this wrapper.
+JOSHBOX_DEPLOYMENT_ID=joshbox-gcp
 COMFY_PORT=8188
 EOF
   chmod 600 "$ENV_FILE"
@@ -69,6 +71,23 @@ EOF
   log "Created an owner-only wrapper token; it was not displayed."
 else
   chmod 600 "$ENV_FILE"
+  # The unit's ExecStart override is the belt; this is the braces. Anything that
+  # starts the wrapper outside systemd (start_vast.sh by hand) would otherwise
+  # bind 0.0.0.0 from a stale environment file.
+  if grep -qE '^[[:space:]]*(export[[:space:]]+)?JOSHBOX_BIND_HOST=' "$ENV_FILE"; then
+    if ! grep -qxE '[[:space:]]*(export[[:space:]]+)?JOSHBOX_BIND_HOST=127\.0\.0\.1[[:space:]]*' "$ENV_FILE"; then
+      sed -i -E 's|^[[:space:]]*(export[[:space:]]+)?JOSHBOX_BIND_HOST=.*|JOSHBOX_BIND_HOST=127.0.0.1|' "$ENV_FILE"
+      log "Forced JOSHBOX_BIND_HOST=127.0.0.1 in the existing environment file."
+    fi
+  else
+    printf 'JOSHBOX_BIND_HOST=127.0.0.1\n' >> "$ENV_FILE"
+    log "Added JOSHBOX_BIND_HOST=127.0.0.1 to the existing environment file."
+  fi
+  # Keep an operator's own identity; only supply the default when it is absent.
+  if ! grep -qE '^[[:space:]]*(export[[:space:]]+)?JOSHBOX_DEPLOYMENT_ID=' "$ENV_FILE"; then
+    printf 'JOSHBOX_DEPLOYMENT_ID=joshbox-gcp\n' >> "$ENV_FILE"
+    log "Added JOSHBOX_DEPLOYMENT_ID=joshbox-gcp to the existing environment file."
+  fi
   log "Preserving existing wrapper token and workflow environment."
 fi
 
@@ -84,6 +103,9 @@ sudo tee /etc/systemd/system/joshbox-gcp-wrapper.service >/dev/null <<EOF
 Description=JoshBox GCP ComfyUI + authenticated GPU wrapper
 Wants=network-online.target
 After=network-online.target
+# A failing ExecStartPre would otherwise loop every RestartSec forever.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 [Service]
 Type=simple
 User=$(id -un)
@@ -103,10 +125,17 @@ sudo systemctl daemon-reload
 # enable --now alone does not restart an existing active service after
 # updating its EnvironmentFile or unit. Always apply the private bind setting.
 sudo systemctl enable joshbox-gcp-wrapper.service >/dev/null
-sudo systemctl restart joshbox-gcp-wrapper.service
+if ! sudo systemctl restart joshbox-gcp-wrapper.service; then
+  log "The unit did not start. Its ExecStartPre gate refuses a busy :8080 or a ComfyUI bound to a non-loopback address."
+  bash "$ROOT/scripts/gcp_listener_check.sh" before || true
+  systemctl --no-pager --full status joshbox-gcp-wrapper.service 2>/dev/null | head -15 >&2 || true
+  die "Fix the listener reported above, then rerun this script. A ComfyUI started with 0.0.0.0 must be stopped so start_vast.sh can rebind it to 127.0.0.1."
+fi
 # The service may start ComfyUI first. Require a healthy local wrapper, not
 # merely a successful systemd start or a port listener.
-deadline=$((SECONDS + 220))
+# start_vast.sh allows HEALTH_TIMEOUT for ComfyUI and again for the wrapper
+# (180 s each by default); a shorter budget here would kill a healthy cold boot.
+deadline=$((SECONDS + 420))
 while (( SECONDS < deadline )); do
   if systemctl is-active --quiet joshbox-gcp-wrapper.service &&
      bash "$ROOT/scripts/gcp_listener_check.sh" ready &&
