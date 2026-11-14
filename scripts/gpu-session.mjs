@@ -9,7 +9,9 @@
 // The tunnel itself is free; Cloud NAT is what lets a private VM reach
 // Cloudflare. Keeping it while the VM is stopped is pure idle spend, so `down`
 // removes it and `up` recreates it. Deletion is refused while any other VM in
-// the region is not TERMINATED.
+// the region is not TERMINATED. The router is never deleted: it is not billed
+// while idle, and this script only knows the NAT name it manages, so removing
+// the router could take a differently named NAT down with it.
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
@@ -107,11 +109,8 @@ function removeNat() {
   console.log(`deleting NAT ${config.nat} (idle cost removed)`);
   gcloud(['compute', 'routers', 'nats', 'delete', config.nat, `--router=${config.router}`,
     `--region=${region}`, `--project=${config.project}`, '--quiet']);
-  if (routerExists()) {
-    console.log(`deleting empty router ${config.router}`);
-    gcloud(['compute', 'routers', 'delete', config.router, `--region=${region}`,
-      `--project=${config.project}`, '--quiet']);
-  }
+  // Keep the router: an idle router is not billed, and deleting it would also
+  // delete any NAT this script does not manage.
 }
 
 function otherInstancesInRegion() {
@@ -120,8 +119,33 @@ function otherInstancesInRegion() {
     'compute', 'instances', 'list', `--project=${config.project}`,
     '--filter', `zone:${region} AND status!=TERMINATED`, '--format=value(name)',
   ], { allowFailure: true });
-  if (!ok) return [];
+  // A failed query must not read as "nothing else is running": that would let
+  // `down` delete NAT out from under another VM. null means "could not confirm".
+  if (!ok) return null;
   return out.split(/\s+/).filter(Boolean).filter((name) => name !== config.instance);
+}
+
+/** Parse `scheduling.instanceTerminationAction,scheduling.maxRunDuration.seconds`. */
+export function runtimeCapFromDescribe(output) {
+  const [action = '', seconds = ''] = String(output || '').trim().split(/\s+/);
+  const value = Number(seconds);
+  const configured = action === 'STOP' && Number.isFinite(value) && value >= 30;
+  return { configured, action: action || 'none', minutes: configured ? Math.round(value / 60) : null };
+}
+
+/** Read Compute Engine's recurring stop policy for this instance. */
+function runtimeCap() {
+  const { ok, out } = gcloud([
+    'compute', 'instances', 'describe', config.instance,
+    `--zone=${config.zone}`, `--project=${config.project}`,
+    '--format=value(scheduling.instanceTerminationAction,scheduling.maxRunDuration.seconds)',
+  ], { allowFailure: true });
+  return ok ? runtimeCapFromDescribe(out) : { configured: false, action: 'unreadable', minutes: null };
+}
+
+/** NAT may go only when both facts are confirmed. */
+export function natRemovable(status, others) {
+  return status === 'TERMINATED' && Array.isArray(others) && others.length === 0;
 }
 
 function waitForStatus(targets, timeoutMinutes) {
@@ -150,12 +174,30 @@ function startInstance(status) {
     throw error;
   }
   console.log(`waiting for RUNNING (was ${status})…`);
-  waitForStatus(['RUNNING'], 10);
+  const finalStatus = waitForStatus(['RUNNING'], 10);
+  if (finalStatus !== 'RUNNING') {
+    // Creating NAT for a VM that is not up is idle billing for nothing. `up` is
+    // idempotent, so rerunning it once the instance is RUNNING finishes the job.
+    throw new Error(`${config.instance} did not reach RUNNING within 10 minutes (currently ${finalStatus}). No NAT was created, so nothing is billing for egress. Check the instance, then rerun up.`);
+  }
 }
 
 function up() {
   const status = instanceStatus();
   if (status === 'MISSING') throw new Error(`Instance ${config.instance} does not exist.`);
+  // Starting from here bypasses the Studio's Start gate, so the independent
+  // spend safeguard has to be enforced here: Compute Engine's recurring STOP
+  // policy is the only cap that still fires when the app is not polling.
+  const cap = runtimeCap();
+  if (!cap.configured) {
+    throw new Error(
+      `Refusing to start: no recurring Compute Engine STOP limit is configured (saw ${cap.action}). ` +
+        'The Studio idle-stop depends on the app polling, so it cannot replace this cap. Set it first, then rerun up:\n' +
+        `  gcloud compute instances set-scheduling ${config.instance} --zone=${config.zone} --project=${config.project} ` +
+        '--max-run-duration=90m --instance-termination-action=STOP',
+    );
+  }
+  console.log(`runtime cap: ${cap.minutes} min, Compute Engine STOP`);
   // Start first: if the zone is out of capacity, no NAT is created and left
   // billing for a GPU that never came up.
   startInstance(status);
@@ -171,11 +213,22 @@ function down() {
     gcloud(['compute', 'instances', 'stop', config.instance, `--zone=${config.zone}`,
       `--project=${config.project}`, '--quiet']);
     console.log('waiting for TERMINATED…');
-    waitForStatus(['TERMINATED'], 10);
+    const stopped = waitForStatus(['TERMINATED'], 10);
+    if (stopped !== 'TERMINATED') {
+      // Deleting NAT under a VM that is still stopping or running cuts its egress.
+      throw new Error(`${config.instance} did not reach TERMINATED within 10 minutes (currently ${stopped}). NAT was kept; rerun down once the instance is TERMINATED.`);
+    }
   }
+  // Re-read: only a confirmed TERMINATED instance makes the NAT idle.
+  const finalStatus = instanceStatus();
   const others = otherInstancesInRegion();
-  if (others.length) {
-    console.log(`keeping NAT: other VMs in this region are not terminated (${others.join(', ')})`);
+  if (!natRemovable(finalStatus, others)) {
+    const reason = finalStatus !== 'TERMINATED'
+      ? `${config.instance} is ${finalStatus}, not TERMINATED`
+      : others === null
+        ? 'other VMs in this region could not be listed'
+        : `other VMs in this region are not terminated (${others.join(', ')})`;
+    console.log(`keeping NAT: ${reason}`);
   } else {
     removeNat();
   }

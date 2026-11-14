@@ -9,6 +9,7 @@ on:
       - scripts/gcp_tunnel_service.sh
       - scripts/gcp_connection_check.sh
       - scripts/gcp_listener_check.sh
+      - scripts/gcp_tunnel_audit.sh
       - tests/test_gcp_readiness.py
       - vast/start_vast.sh
       - tests/test_gcp_spot.py
@@ -20,6 +21,7 @@ on:
       - scripts/gcp_tunnel_service.sh
       - scripts/gcp_connection_check.sh
       - scripts/gcp_listener_check.sh
+      - scripts/gcp_tunnel_audit.sh
       - tests/test_gcp_readiness.py
       - vast/start_vast.sh
       - tests/test_gcp_spot.py

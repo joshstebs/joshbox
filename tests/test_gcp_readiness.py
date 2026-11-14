@@ -36,12 +36,71 @@ class GcpReadinessTests(unittest.TestCase):
             ("ready", good, 0), ("before", good, 1), ("before", "", 0),
             ("ready", "", 1), ("ready", good + "\nLISTEN 0 32 10.1.0.5:8080 *:*", 1),
             ("ready", good + "\nLISTEN 0 32 [::]:8188 *:*", 1),
+            # ComfyUI's own default bind: the "before" gate must refuse to reuse it.
+            ("before", "LISTEN 0 32 0.0.0.0:8188 *:*", 1),
         ]:
             with self.subTest(phase=phase, listeners=listeners):
                 self.env["LISTENERS"] = listeners
                 self.assertEqual(self.run_script("gcp_listener_check.sh", phase).returncode, expected)
+        # `ss` exiting 0 while writing a diagnostic to stderr gives an empty,
+        # unusable table; the gate must not read that as "nothing is listening".
+        self.stub("ss", 'printf "Cannot open netlink socket\\n" >&2; exit 0')
+        self.assertEqual(self.run_script("gcp_listener_check.sh", "before").returncode, 1)
         self.stub("ss", "exit 1")
         self.assertEqual(self.run_script("gcp_listener_check.sh", "before").returncode, 1)
+
+    def test_competing_tunnel_audit_identifies_roles_without_printing_tokens(self):
+        self.stub("pgrep", "exit 1")
+        self.stub("ps", "exit 0")
+        self.stub(
+            "systemctl",
+            r'''
+case "$1" in
+  list-units) printf '%s\n' \
+    'joshbox-gcp-tunnel.service loaded active running ours' \
+    'cloudflared.service loaded active running legacy' \
+    'joshbox-tunnel.service loaded active running older' \
+    'cron.service loaded active running cron' ;;
+  show)
+    case "${*: -1}" in
+      cloudflared.service) printf '%s\n' 'ExecStart={ path=/usr/bin/cloudflared ; argv[]=/usr/bin/cloudflared tunnel run --token-file /etc/cloudflared/token ; }' ;;
+      joshbox-tunnel.service) printf '%s\n' 'ExecStart={ path=/usr/bin/cloudflared ; argv[]=/usr/bin/cloudflared tunnel run --token SUPERSECRETVALUE ; }' ;;
+      *) printf '%s\n' 'ExecStart={ path=/usr/bin/cron ; }' ;;
+    esac ;;
+  is-enabled) printf 'enabled\n' ;;
+  is-active) printf 'active\n' ;;
+  *) exit 0 ;;
+esac
+''',
+        )
+        result = self.run_script("gcp_tunnel_audit.sh")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("COMPETING UNIT cloudflared.service", result.stdout)
+        self.assertIn("legacy cloudflared token file", result.stdout)
+        # Found by ExecStart, not by unit name.
+        self.assertIn("COMPETING UNIT joshbox-tunnel.service", result.stdout)
+        self.assertIn("inline token", result.stdout)
+        self.assertIn("<redacted>", result.stdout)
+        self.assertNotIn("SUPERSECRETVALUE", result.stdout + result.stderr)
+        # The audit reports; it must never disable anything itself.
+        self.assertNotIn("disable --now unit", result.stdout)
+
+    def test_a_clean_tunnel_audit_passes(self):
+        self.stub("pgrep", "exit 1")
+        self.stub("ps", "exit 0")
+        self.stub(
+            "systemctl",
+            r'''
+case "$1" in
+  list-units) printf '%s\n' 'joshbox-gcp-tunnel.service loaded active running ours' 'cron.service loaded active running cron' ;;
+  show) printf '%s\n' 'ExecStart={ path=/usr/bin/cron ; }' ;;
+  *) exit 0 ;;
+esac
+''',
+        )
+        result = self.run_script("gcp_tunnel_audit.sh")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("PASS  no competing cloudflared unit or process", result.stdout)
 
     def test_missing_wrapper_environment_fails_even_when_health_checks_pass(self):
         self.env["GPU_ENV_FILE"] = str(self.root / "missing.env")

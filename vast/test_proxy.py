@@ -61,6 +61,15 @@ class ProxyTests(unittest.TestCase):
         with self.assertRaises(proxy.HTTPException): proxy.template_for('fast')
         with self.assertRaises(proxy.HTTPException): proxy.template_for('quality','wan22_14b')
 
+    def test_healthz_reports_the_non_secret_deployment_identity(self):
+        with patch.dict(os.environ,{'JOSHBOX_DEPLOYMENT_ID':'joshbox-gcp'}):
+            with TestClient(proxy.app) as client:
+                body=client.get('/healthz').json()
+        self.assertEqual(body['deployment'],'joshbox-gcp')
+        self.assertTrue(body['running'])
+        # The identity is an identifier, never a credential.
+        self.assertNotIn('token',json.dumps(body).lower())
+
     def test_grid_and_graph_mapping(self):
         settings=proxy.Settings(**self.settings())
         graph=asyncio.run(proxy.workflow(settings,'uploaded.png'))
