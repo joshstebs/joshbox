@@ -64,7 +64,7 @@ else
   if grep -q '^JOSHBOX_BIND_HOST=' "$ENV_FILE"; then
     sed -i 's/^JOSHBOX_BIND_HOST=.*/JOSHBOX_BIND_HOST=127.0.0.1/' "$ENV_FILE"
   else
-    printf 'JOSHBOX_BIND_HOST=127.0.0.1\\n' >> "$ENV_FILE"
+    printf 'JOSHBOX_BIND_HOST=127.0.0.1\n' >> "$ENV_FILE"
   fi
   log "Preserving existing wrapper token and workflow environment (loopback binding enforced)."
 fi
@@ -91,7 +91,28 @@ RestartSec=10
 WantedBy=multi-user.target
 EOF
 sudo systemctl daemon-reload
-sudo systemctl enable --now joshbox-gcp-wrapper.service
-log "Started supervised wrapper. Check 'sudo systemctl status joshbox-gcp-wrapper' or 'journalctl -u joshbox-gcp-wrapper -n 50'."
+# enable --now alone does not restart an existing active service after
+# updating its EnvironmentFile or unit. Always apply the private bind setting.
+sudo systemctl enable joshbox-gcp-wrapper.service >/dev/null
+sudo systemctl restart joshbox-gcp-wrapper.service
+# The service may start ComfyUI first. Require a healthy local wrapper, not
+# merely a successful systemd start or a port listener.
+healthy=0
+for attempt in $(seq 1 90); do
+  if curl --fail --silent --max-time 3 http://127.0.0.1:8080/healthz >/dev/null; then
+    healthy=1
+    break
+  fi
+  sleep 2
+done
+[[ "$healthy" == "1" ]] || die "Wrapper failed local :8080 health check. Inspect: sudo journalctl -u joshbox-gcp-wrapper -n 50"
+# Refuse to claim readiness when an older unit still exposes the wrapper on
+# every interface. The Cloudflare tunnel connects through 127.0.0.1.
+if command -v ss >/dev/null 2>&1; then
+  if ss -H -ltn | awk '$4 ~ /(^|:|\\])8080$/ && ($4 ~ /^0\\.0\\.0\\.0:/ || $4 ~ /^\\*:/ || $4 ~ /^\\[::\\]:/) { found=1 } END { exit !found }'; then
+    die "Wrapper is bound to a wildcard/public interface on port 8080. Stop the stale wrapper, then re-run; expected 127.0.0.1:8080."
+  fi
+fi
+log "Verified supervised wrapper healthy on localhost:8080 with private binding."
 log "Next: connect the dedicated Cloudflare tunnel to 127.0.0.1:8080 and securely copy VIDEO_PROXY_TOKEN to Vercel as VIDEO_PROXY_GCP_TOKEN."
 log "Existing ComfyUI model files/workflows (including any laptop-only M3_V1 changes) were NOT installed or altered."
