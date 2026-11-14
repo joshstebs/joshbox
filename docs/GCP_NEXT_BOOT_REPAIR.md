@@ -1,42 +1,75 @@
-# JoshBox GCP — next boot readiness and Work-mode handoff
+# JoshBox Toronto GCP recovery
 
-Updated: 2026-11-13. This runbook is for the existing VM and persistent disk, **not** a new deployment.
+Recover the existing `joshbox-gcp-toronto` instance and preserve its `joshbox-spot-h3` persistent disk. Use only the JoshBox GCP resources in project `project-1c4c68c8-0b14-481a-80a`, zone `northamerica-northeast2-a`. Vast and Oracle are outside this procedure.
 
-## Verified and reported current state
+The Cloudflare account uses the remotely managed `joshbox-gcp-l4` tunnel (`4b46e9d9-a082-4058-b24b-e9d675f3f64a`). Its proxied CNAME and ingress route `gcp-gpu.syllabiq.ca` to `http://127.0.0.1:8080`. The Vercel production site is `https://joshbox.syllabiq.ca` in `stebs-co/joshbox`.
 
-- Target: GCP project `project-1c4c68c8-0b14-481a-80a`, zone `northamerica-northeast2-a`, instance `joshbox-gcp-toronto` (reported as `TERMINATED` by Command Code after repeated checks).
-- Persistent disk `joshbox-spot-h3` is the sole reported copy of installed ComfyUI/models. Never delete or replace it without a verified separate backup.
-- Cloud NAT `joshbox-gpu-nat` was removed after shutdown; the router remains. Check control-plane status again before relying on this report.
-- Cloudflare tunnel `joshbox-gcp-l4` (`4b46e9d9-a082-4058-b24b-e9d675f3f64a`) was verified inactive, and its public ingress is correctly set to `gcp-gpu.syllabiq.ca` → `http://127.0.0.1:8080`. Its CNAME targets that tunnel.
-- `joshbox-vast` and `oracle-sports-backends` are unrelated healthy tunnels. Never rewrite or repoint them to make GCP appear healthy.
-- Vercel project `joshbox` has `VIDEO_PROXY_GCP_URL` but lacks `VIDEO_PROXY_GCP_TOKEN`. Other `GCP_*` values are configured but have not been fully validated against the live VM.
+## Preflight while the VM is off
 
-## Phase 1 — Free/offline checks (authorized without GPU start)
+Run from an authorized Google Cloud terminal. Capture the outputs below, which omit instance metadata and secrets.
 
-1. Inspect the current GitHub main branch, CI, Cloudflare tunnel/DNS configuration and Vercel **variable names only**. Do not print decrypted tokens.
-2. Audit the VM definition, instance power status, persistent disk, Cloud NAT and any unused billable IPs or snapshots through Google Cloud control-plane access **without booting anything**.
-3. Prepare the VM-side repair steps from `scripts/gcp_vm_prepare.sh`, `scripts/gcp_tunnel_service.sh` and `scripts/gcp_connection_check.sh`.
-4. Identify where the existing wrapper service and private `VIDEO_PROXY_TOKEN` live on disk; access them only once a separately approved, time-boxed boot is under way.
-5. Produce a clear go/no-go checkpoint, and a **real VM stop safeguard** that does not depend on visiting `GET /api/instances`: the Vercel route's runtime check only runs when called.
+```bash
+project=project-1c4c68c8-0b14-481a-80a
+zone=northamerica-northeast2-a
+region=northamerica-northeast2
+vm=joshbox-gcp-toronto
+disk=joshbox-spot-h3
 
-## Phase 2 — Only after explicit authorization to incur Google Cloud charges
+gcloud compute instances describe "$vm" --project="$project" --zone="$zone" \
+  --format='yaml(name,status,machineType,scheduling,resourceStatus.terminationTimestamp,disks.source,disks.type,disks.autoDelete,networkInterfaces.network,networkInterfaces.subnetwork,networkInterfaces.accessConfigs.name)'
+gcloud compute disks describe "$disk" --project="$project" --zone="$zone" \
+  --format='yaml(name,status,type,sizeGb,users)'
+gcloud compute routers list --project="$project" --filter="region:$region" \
+  --format='table(name,region.basename(),network.basename())'
+gcloud compute addresses list --project="$project" --filter="region:$region" \
+  --format='table(name,status,users)'
+```
 
-1. Confirm actual GPU price, project/zone/name, disk attachment and an upper bound on cost and runtime. Reuse the existing VM: never create a second VM or rent hardware automatically.
-2. Start the existing VM. Create the minimum necessary **dedicated** NAT only after the start succeeds; keep it separate from shared networks. Create/verify an independent max-runtime auto-stop safeguard.
-3. Verify `nvidia-smi` and ComfyUI on `127.0.0.1:8188`. Never reinstall the driver or redownload models if they already work.
-4. Ensure the wrapper uses `127.0.0.1:8080` **only**, not `0.0.0.0:8080`; preserve existing `VIDEO_PROXY_TOKEN` and workflow paths. Install/restart the supervised wrapper without exposing `:8188`.
-5. Obtain the **current rotated GCP tunnel token** from Cloudflare's authorized API or dashboard, and transfer it through a secure agent/terminal mechanism, never chat, logs, GitHub or URLs. If unattended credential transfer is unavailable, ask for a private interactive handoff rather than claiming success.
-6. Store that token in an owner-only, mode-600 file, then run `CF_TUNNEL_TOKEN_FILE=/path/to/gcp-tunnel-token bash scripts/gcp_tunnel_service.sh` **as the file-owning nonroot VM user**. The script checks the correct tunnel/account identity and applies the value to its root-only service environment.
-7. Remove temporary token copies after verified installation. Check actual Cloudflare connector registration, not only `systemctl is-active`. If tunnel 1033 persists, investigate egress/NAT, duplicate cloudflared processes and wrong-token services without touching Vast.
-8. Run `bash scripts/gcp_connection_check.sh` on the VM and follow up independently on any FAIL/WARN. A local or public `/healthz` 200 alone never proves readiness.
-9. Securely pair the **existing VM wrapper token** with the Vercel production sensitive variable `VIDEO_PROXY_GCP_TOKEN`, preserving the separate legacy/Vast token. Redeploy production only after verifying owner auth and checking the scope of deployment changes.
-10. Test production owner login, `/api/connection`, authenticated `/api/capabilities`, at least one installed MiniMax H3 workflow, and a complete small real render (submission → progress → private archive → gallery → mobile playback/download). Do not claim success based on mocked E2E tests.
-11. Stop the VM after the render is archived and independently verify state `TERMINATED`; remove only its unused dedicated NAT; verify disk survives and no unexpected billable compute/network resources remain.
+1. Confirm `TERMINATED`, the named disk is attached and the instance is eligible for STOP without discarding any Local SSD. Confirm operator permissions for an IAP SSH session and for starting, stopping and reading this VM.
+2. Describe candidate routers and list their NATs. Match the VM's VPC, region and subnet. The older runbook and `scripts/gpu-session.mjs` have different NAT names. Resolve the real names from the account or prior operation records. Check subnet consumers and existing egress before any NAT change.
+3. Choose a maximum session duration together with the compute and NAT budget. Use current pricing for the observed machine type and provisioning model. Record the cleanup owner and retain an authenticated Google Cloud terminal throughout the test.
+4. Configure the independent Compute Engine runtime cap while the VM is stopped. This changes scheduling on the existing VM. From the same terminal, set `max_duration` to the agreed duration in gcloud format such as `90m` and run:
 
-## Success criteria / reporting
+```bash
+: "${max_duration:?Set the agreed maximum duration first}"
+gcloud compute instances set-scheduling "$vm" --project="$project" --zone="$zone" \
+  --max-run-duration="$max_duration" --instance-termination-action=STOP
+gcloud compute instances describe "$vm" --project="$project" --zone="$zone" \
+  --format='yaml(status,scheduling.provisioningModel,scheduling.instanceTerminationAction,scheduling.maxRunDuration,scheduling.terminationTime)'
+```
 
-Report evidence for each layer: VM, local ComfyUI, localhost-only wrapper, tunnel identity/registration, public route, matching token pairing, signed owner login, one real MiniMax H3 render, persistent private archive, playback, cost watchdog, final shutdown.
+Require `TERMINATED`, the expected duration and explicit `STOP` before proceeding. The app's `GCP_MAX_RUNTIME_MINUTES` is separate and its stop check runs when the app polls. The Compute Engine cap applies even if Vercel, the VM guest or the browser is unavailable. It can interrupt an active job. Reserve time before the deadline for archiving, a restart check and cleanup. Keep an operator stop and cleanup checkpoint for NAT, which the runtime cap does not delete.
 
-If any layer fails, report the exact blocker with safe redaction and a recommended next action. Do not mark JoshBox production ready without evidence. Never expose a bearer token in source code, screenshots, GitHub Actions logs, Vercel public variables, browser storage or query parameters.
+References [Compute Engine runtime limits](https://docs.cloud.google.com/compute/docs/instances/limit-vm-runtime) and [IAP TCP forwarding](https://docs.cloud.google.com/iap/docs/using-tcp-forwarding).
 
-**No GPU start, stop, deletion, NAT recreation or image creation is authorized merely by reading this runbook.** Obtain explicit approval for each billable or destructive transition.
+## Authorized GPU session
+
+### Start and restore egress
+
+1. Start the existing VM with `gcloud compute instances start "$vm" --project="$project" --zone="$zone"`. Wait for observed `RUNNING` and verify `resourceStatus.terminationTimestamp` is set to the expected deadline. If stock is unavailable, record the API error and leave NAT alone. If the independent deadline is missing, stop and verify `TERMINATED`.
+2. For a private VM, use IAP with `gcloud compute ssh "$vm" --project="$project" --zone="$zone" --tunnel-through-iap`. If outbound internet is needed and there is no approved egress, create only the verified dedicated NAT on the existing router after the VM reaches `RUNNING`. Use `--nat-custom-subnet-ip-ranges` with the verified subnet, after confirming the intended scope and absence of conflicting/shared NAT. Record the exact resource and its consumers. The Studio Start button only starts the VM, so it does not restore egress after dedicated NAT cleanup. Use this procedure for the first start and for subsequent cold starts when egress was removed.
+3. Avoid `gpu:up` and `gpu:down` for this repair. Their defaults use different names, their wait results are not enforced, and `gpu:down` may also delete the router. Keep the router.
+
+### Repair services and verify the route
+
+1. Identify the existing service user, checkout, GPU environment file, ComfyUI directory and Python, data directory, workflow paths and currently running service owners. Inspect service metadata locally and keep secret-bearing arguments, files and logs out of the transcript. Record `nvidia-smi -L`, mount/attachment evidence and the existing ComfyUI version. Confirm the checkout and VM launch paths correspond to the tested repair commit. Preserve local work and keep private rollback copies of units and configuration. Do not reinstall working drivers, ComfyUI, models or workflows.
+2. Drain active work before replacing any conflicting service. If necessary, disable only a confirmed stale JoshBox GCP unit. Use the existing nonroot service owner and set `GPU_ENV_FILE` to the existing wrapper environment file. Supply `COMFY_DIR` and `COMFY_PYTHON` explicitly if autodetection does not match the installed paths. Confirm the existing environment file uses the intended `APP_DIR`, `APP_PYTHON`, data and workflow paths, then run `bash scripts/gcp_vm_prepare.sh`. The unit starts the existing ComfyUI on loopback port 8188 or reuses a healthy local installation, and runs the supervised wrapper on loopback port 8080.
+3. Retrieve the current rotated token for `joshbox-gcp-l4` privately. Use cloudflared 2025.4.0 or newer with token-file support. From the VM, use the hidden prompt in `bash scripts/gcp_tunnel_service.sh` or supply an owner-readable mode-600 file via `CF_TUNNEL_TOKEN_FILE`. It checks account and tunnel identity, stores the token in a root-only file, and re-enables/restarts the dedicated unit. Remove temporary credential copies. After verification, remove the superseded JoshBox GCP token environment file if it no longer serves a rollback need. Keep tokens out of arguments, transcripts, diagnostics and Git.
+4. Verify actual Cloudflare connector registration for the tunnel ID and local connector. Record service state, registered connections, public `/healthz` HTTP 200, and unauthenticated `/api/capabilities` HTTP 401. Run `GPU_ENV_FILE="$existing_gpu_env" bash scripts/gcp_connection_check.sh` as the service owner. It checks both enabled/active units, private listeners, public availability, valid wrapper authentication and a ready H3 workflow. HTTP 530 with Cloudflare error 1033 and zero connectors point to a missing connection. Check approved egress, cloudflared logs locally, and credential rotation. A running systemd process by itself does not establish edge registration.
+
+References [Cloudflare tunnel token handling](https://developers.cloudflare.com/tunnel/reference/tunnel-tokens/) and [cloudflared run parameters](https://developers.cloudflare.com/tunnel/reference/run-parameters/).
+
+### Pair Vercel and prove Android end to end
+
+1. Transfer the exact existing GPU-side `VIDEO_PROXY_TOKEN` to `VIDEO_PROXY_GCP_TOKEN` as a Production-only sensitive variable in `stebs-co/joshbox`. Use approved private transfer or operator secret entry. Keep the legacy/Vast variable separate. Verify metadata only, and redeploy the intended production revision so it consumes the new setting.
+2. On Android, authenticate to `https://joshbox.syllabiq.ca` as the owner. Fetch `GET /api/instances?provider=gcp` within the approved session window to verify live WIF and the configured VM. Fetch `GET /api/connection?provider=gcp` to test Vercel through the tunnel to the authenticated GPU capabilities endpoint. Require `provider: gcp`, `connected: true` and an installed MiniMax H3 mode and workflow marked ready.
+3. Submit one small render using that workflow's supported frame grid and settings. Record its job ID, provider, chosen workflow, completion and archive timestamps. Check **Saved** in the private gallery and play/download the MP4 on Android. Confirm a signed-out request to the media is denied. Keep signed URLs and credentials out of the report.
+4. Check restart persistence with a controlled stop/start of the same VM during the authorized window, retaining the approved session NAT only if it was needed. Each start resets the Compute Engine duration. Track the original approved session budget across both boots. Verify both units start on their own, a Cloudflare connector reappears, and the Android connection recovers. After final shutdown, verify the archived MP4 still plays with the GPU off.
+
+References [Vercel environment redeploy](https://vercel.com/docs/environment-variables/managing-environment-variables) and [sensitive variables](https://vercel.com/docs/environment-variables/sensitive-environment-variables).
+
+### Close out even if the test fails
+
+1. Stop the existing VM with `gcloud compute instances stop "$vm" --project="$project" --zone="$zone"`. Independently re-run `instances describe` and require `TERMINATED`; re-run `disks describe` and verify the original disk remains attached and present.
+2. Remove only the unused dedicated NAT that was explicitly in scope. Recheck its consumers, delete by verified name/router/project/region, then list NATs again and verify the original router remains. Do not classify authorization or API errors as resource absence.
+3. Record the boot and shutdown times, final VM/disk/NAT evidence and any remaining resource charges. Consider a machine image only after the working environment and restart have been independently verified. Image creation and any future original-disk deletion require separate authorization.

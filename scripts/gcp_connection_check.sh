@@ -3,10 +3,10 @@
 # Does not provision, start/stop, delete, authenticate to Google, or display secrets.
 set -Eeuo pipefail
 
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")"/.. && pwd)"
 failures=0
 note() { printf '%s\n' "$*"; }
 ok() { note "PASS  $*"; }
-warn() { note "WARN  $*"; }
 bad() { note "FAIL  $*"; failures=$((failures + 1)); }
 
 note "JoshBox GCP readiness diagnostics (read-only)"
@@ -20,6 +20,11 @@ fi
 
 if command -v systemctl >/dev/null 2>&1; then
   for svc in joshbox-gcp-wrapper joshbox-gcp-tunnel; do
+    if systemctl is-enabled --quiet "$svc"; then
+      ok "$svc enabled at boot"
+    else
+      bad "$svc is not enabled at boot"
+    fi
     if systemctl is-active --quiet "$svc"; then
       ok "$svc active"
     else
@@ -33,8 +38,11 @@ fi
 if ! command -v curl >/dev/null 2>&1; then
   bad "curl unavailable"
 else
+  local_options=(--noproxy '*')
   while IFS='|' read -r label url; do
-    code=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 12 "$url" 2>/dev/null || true)
+    options=()
+    if [[ "$url" == http://127.0.0.1:* ]]; then options=("${local_options[@]}"); fi
+    code=$(curl "${options[@]}" --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 12 "$url" 2>/dev/null || true)
     if [[ "$code" == "200" ]]; then
       ok "$label HTTP 200"
     else
@@ -47,30 +55,37 @@ Public route|https://gcp-gpu.syllabiq.ca/healthz
 END_URLS
 fi
 
-if command -v ss >/dev/null 2>&1; then
-  if ss -H -ltn | awk '$4=="0.0.0.0:8080" || $4=="*:8080" || $4=="[::]:8080" { bad=1 } END { exit !bad }'; then
-    bad "Wrapper listens on public/wildcard :8080 (expected localhost only)"
-  elif ss -H -ltn | awk '$4=="127.0.0.1:8080" { found=1 } END { exit !found }'; then
-    ok "Wrapper is bound to localhost :8080"
-  else
-    bad "No private wrapper listener on 127.0.0.1:8080"
-  fi
+if bash "$ROOT/scripts/gcp_listener_check.sh" ready; then
+  ok "ComfyUI and wrapper listeners are loopback-only"
 else
-  warn "ss unavailable; cannot verify binding"
+  bad "Private listener checks failed"
+fi
+if command -v curl >/dev/null; then
+  for url in http://127.0.0.1:8080/api/capabilities https://gcp-gpu.syllabiq.ca/api/capabilities; do
+    code=$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 12 "$url" 2>/dev/null || true)
+    if [[ "$code" == 401 ]]; then
+      ok "Anonymous capabilities call rejected ($url)"
+    else
+      bad "Expected anonymous HTTP 401, got $code ($url)"
+    fi
+  done
 fi
 
 if command -v python3 >/dev/null 2>&1; then
   env_path="$(printenv GPU_ENV_FILE 2>/dev/null || true)"
   if [[ -z "$env_path" ]]; then env_path="$HOME/.config/joshbox/gpu.env"; fi
-  if [[ -r "$env_path" ]]; then
+  if [[ -f "$env_path" && ! -L "$env_path" && -O "$env_path" && -r "$env_path" ]]; then
     if python3 - "$env_path" <<'PY'
 import json
 import pathlib
 import sys
-import urllib.error
 import urllib.request
 
 path = pathlib.Path(sys.argv[1])
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
 token = ""
 try:
     for line in path.read_text().splitlines():
@@ -83,17 +98,24 @@ try:
         "http://127.0.0.1:8080/api/capabilities",
         headers={"Authorization": "Bearer " + token},
     )
-    with urllib.request.urlopen(request, timeout=12) as response:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    with opener.open(request, timeout=12) as response:
         payload = json.load(response)
+    if not isinstance(payload, dict) or payload.get("connected") is not True:
+        raise ValueError("capabilities did not confirm connection")
     profiles = payload.get("profiles", {})
     h3 = profiles.get("minimax_h3", {})
-    modes = [key for key, value in h3.items()
-             if isinstance(value, dict) and value.get("ready") is True]
+    modes = {key for key in ("fast", "quality") if h3.get(key, {}).get("ready") is True}
+    modes.update(
+        entry["mode"] for entry in payload.get("workflows", [])
+        if isinstance(entry, dict) and entry.get("model") == "minimax_h3"
+        and entry.get("mode") in ("fast", "quality") and entry.get("ready") is True
+    )
     if not modes:
-        raise ValueError("MiniMax H3 is not ready in any mode")
-    print("PASS  Authenticated capabilities; ready MiniMax H3 modes: " + ", ".join(modes))
-except (OSError, ValueError, KeyError, TypeError, urllib.error.URLError, json.JSONDecodeError) as error:
-    # Never include the value of the token or its enclosing environment file.
+        print("FAIL  Authenticated capabilities succeeded, but no MiniMax H3 workflow is ready")
+        sys.exit(1)
+    print("PASS  Authenticated capabilities; ready MiniMax H3 modes: " + ", ".join(sorted(modes)))
+except (OSError, ValueError, TypeError, AttributeError) as error:
     print("FAIL  Authenticated capabilities / MiniMax H3 readiness: " + type(error).__name__)
     sys.exit(1)
 PY
@@ -103,10 +125,10 @@ PY
       failures=$((failures + 1))
     fi
   else
-    warn "GPU_ENV_FILE not readable; authenticated capabilities not checked"
+    bad "GPU_ENV_FILE is not a readable owner file; authenticated capabilities not checked"
   fi
 else
-  warn "Python3 unavailable; authenticated capabilities not checked"
+  bad "Python3 unavailable; authenticated capabilities not checked"
 fi
 
 note "Note: HTTP 200 does not validate Cloudflare tunnel identity or Vercel's VIDEO_PROXY_GCP_TOKEN."
