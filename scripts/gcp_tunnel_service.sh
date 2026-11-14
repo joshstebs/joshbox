@@ -9,6 +9,13 @@ BIN="$(command -v cloudflared || true)"
   exit 2
 }
 [[ -x "$(command -v sudo)" ]] || { echo "sudo is required" >&2; exit 2; }
+command -v python3 >/dev/null || { echo "Python 3 is required" >&2; exit 2; }
+command -v curl >/dev/null || { echo "curl is required" >&2; exit 2; }
+# Confirm the target port is ready before modifying the connector.
+curl -fsS --max-time 5 http://127.0.0.1:8080/healthz >/dev/null || {
+  echo "GCP wrapper is not ready on localhost:8080. No tunnel changes made." >&2
+  exit 2
+}
 
 token="${CF_TUNNEL_TOKEN:-}"
 if [[ -z "$token" ]]; then
@@ -16,8 +23,24 @@ if [[ -z "$token" ]]; then
   read -rs -p "Paste the JoshBox GCP Tunnel token from Cloudflare Zero Trust (hidden): " token
   printf '\n'
 fi
-if [[ ${#token} -lt 40 || ! "$token" =~ ^[A-Za-z0-9_=.-]+$ ]]; then
-  echo "The tunnel token is missing or malformed; no service was changed." >&2
+# Validate the token's embedded tunnel identity. An old token (for example
+# joshbox-vast) can start cloudflared successfully but will NEVER activate
+# joshbox-gcp-l4. Never print the token or its secret.
+if ! printf '%s' "$token" | python3 -c '
+import sys, json, base64
+raw=sys.stdin.read().strip()
+try:
+    if len(raw)<40 or any(ch.isspace() for ch in raw): raise ValueError()
+    data=base64.b64decode(raw.replace("-","+").replace("_","/")+"="*((-len(raw))%4),validate=True)
+    payload=json.loads(data.decode("utf-8"))
+    if payload.get("t")!="4b46e9d9-a082-4058-b24b-e9d675f3f64a": raise ValueError()
+    if payload.get("a")!="7087c901b1eeefdfc2373ac81d135f87": raise ValueError()
+    if not isinstance(payload.get("s"),str) or not payload["s"]: raise ValueError()
+except (ValueError,UnicodeError,TypeError,KeyError):
+    print("Wrong/malformed token: expected joshbox-gcp-l4. No changes made.",file=sys.stderr)
+    sys.exit(2)
+'; then
+  unset token
   exit 2
 fi
 
@@ -39,7 +62,15 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
 sudo systemctl daemon-reload
-sudo systemctl enable --now joshbox-gcp-tunnel.service
+sudo systemctl enable joshbox-gcp-tunnel.service >/dev/null
+# Re-apply the token to an already-running service. enable --now alone
+# does not restart a service and can leave the previous token active.
+sudo systemctl restart joshbox-gcp-tunnel.service
+sleep 3
+if ! sudo systemctl is-active --quiet joshbox-gcp-tunnel.service; then
+  echo "Dedicated tunnel did not stay active. Inspect: sudo journalctl -u joshbox-gcp-tunnel -n 30" >&2
+  exit 1
+fi
 printf 'Cloudflare Tunnel service installed. Endpoint: https://gcp-gpu.syllabiq.ca\n'
 printf 'GCP ComfyUI stays local. Verify tunnel with: curl -fsS https://gcp-gpu.syllabiq.ca/healthz\n'
 printf 'If unhealthy: sudo journalctl -u joshbox-gcp-tunnel -n 30\n'
