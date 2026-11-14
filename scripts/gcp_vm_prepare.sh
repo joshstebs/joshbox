@@ -7,8 +7,8 @@ umask 077
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_DIR="$ROOT/vast"
 APP_PYTHON="$ROOT/.venv/bin/python"
-ENV_DIR="$HOME/.config/joshbox"
-ENV_FILE="$ENV_DIR/gpu.env"
+ENV_FILE="${GPU_ENV_FILE:-$HOME/.config/joshbox/gpu.env}"
+ENV_DIR="$(dirname -- "$ENV_FILE")"
 DATA_DIR="$HOME/joshbox-data"
 COMFY_DIR="${COMFY_DIR:-}"
 COMFY_PYTHON="${COMFY_PYTHON:-}"
@@ -22,6 +22,15 @@ nvidia-smi >/dev/null 2>&1 || die "GPU driver cannot communicate with the NVIDIA
 command -v python3 >/dev/null 2>&1 || die "Python 3 is required."
 command -v curl >/dev/null 2>&1 || die "curl is required."
 command -v sudo >/dev/null 2>&1 || die "sudo is required to install the systemd service."
+command -v ss >/dev/null 2>&1 || die "ss is required to verify private listeners."
+[[ "$EUID" != 0 ]] || die "Run as the existing nonroot service owner."
+[[ "$ENV_FILE" = /* && "$ENV_FILE" != *[[:space:]%]* ]] || die "GPU_ENV_FILE must be an absolute path without whitespace or percent signs."
+if [[ -e "$ENV_FILE" || -L "$ENV_FILE" ]]; then
+  [[ -f "$ENV_FILE" && ! -L "$ENV_FILE" && -O "$ENV_FILE" && -r "$ENV_FILE" ]] ||
+    die "GPU_ENV_FILE must be a readable regular file owned by the service user."
+elif [[ "${JOSHBOX_CREATE_GPU_ENV:-}" != 1 ]]; then
+  die "Existing GPU environment not found. Set GPU_ENV_FILE to the existing service's environment file. Set JOSHBOX_CREATE_GPU_ENV=1 only for an intentional first install."
+fi
 
 if [[ -z "$COMFY_DIR" ]]; then
   for dir in "/opt/joshbox/ComfyUI" "/workspace/ComfyUI" "/opt/ComfyUI" "$HOME/ComfyUI"; do
@@ -37,12 +46,12 @@ fi
 COMFY_PYTHON="${COMFY_PYTHON:-python3}"
 "$COMFY_PYTHON" -c 'import torch; assert torch.cuda.is_available(), "PyTorch CUDA not ready"' ||
   die "The existing ComfyUI Python environment cannot access the GPU. Install compatible NVIDIA/PyTorch before running."
-[[ "$ROOT" != *' '* && "$HOME" != *' '* && "$COMFY_DIR" != *' '* && "$COMFY_PYTHON" != *' '* ]] ||
+[[ "$ROOT$HOME$COMFY_DIR$COMFY_PYTHON" != *[[:space:]%]* ]] ||
   die "Please use standard paths without spaces for the systemd runtime configuration."
 
-mkdir -p "$ENV_DIR" "$DATA_DIR"
-chmod 700 "$ENV_DIR" "$DATA_DIR"
 if [[ ! -f "$ENV_FILE" ]]; then
+  mkdir -p -- "$ENV_DIR" "$DATA_DIR"
+  chmod 700 -- "$DATA_DIR"
   token="$(python3 -c 'import secrets;print(secrets.token_hex(32))')"
   cat > "$ENV_FILE" <<EOF
 # Owner-only runtime secrets; never commit or print this file.
@@ -60,20 +69,16 @@ EOF
   log "Created an owner-only wrapper token; it was not displayed."
 else
   chmod 600 "$ENV_FILE"
-  # Cloudflare Tunnel connects over loopback; never expose the authenticated wrapper on a public VM interface.
-  if grep -q '^JOSHBOX_BIND_HOST=' "$ENV_FILE"; then
-    sed -i 's/^JOSHBOX_BIND_HOST=.*/JOSHBOX_BIND_HOST=127.0.0.1/' "$ENV_FILE"
-  else
-    printf 'JOSHBOX_BIND_HOST=127.0.0.1\\n' >> "$ENV_FILE"
-  fi
-  log "Preserving existing wrapper token and workflow environment (loopback binding enforced)."
+  log "Preserving existing wrapper token and workflow environment."
 fi
 
 if [[ ! -x "$APP_PYTHON" ]]; then
   python3 -m venv "$ROOT/.venv" ||
     die "python3-venv is missing. Install it with sudo apt-get install python3-venv."
 fi
-"$APP_PYTHON" -m pip install --disable-pip-version-check -r "$APP_DIR/requirements.lock"
+if ! "$APP_PYTHON" -c 'import fastapi, uvicorn, httpx, websockets, multipart'; then
+  "$APP_PYTHON" -m pip install --disable-pip-version-check -r "$APP_DIR/requirements.lock"
+fi
 sudo tee /etc/systemd/system/joshbox-gcp-wrapper.service >/dev/null <<EOF
 [Unit]
 Description=JoshBox GCP ComfyUI + authenticated GPU wrapper
@@ -83,15 +88,33 @@ After=network-online.target
 Type=simple
 User=$(id -un)
 WorkingDirectory=$APP_DIR
+Environment=LOG_DIR=$DATA_DIR/logs
 EnvironmentFile=$ENV_FILE
-ExecStart=/usr/bin/bash $ROOT/vast/start_vast.sh
+# Refuse to reuse an old or unmanaged wrapper. Invoke the shared launcher with
+# explicit GCP-only overrides, which take precedence over EnvironmentFile.
+ExecStartPre=/usr/bin/bash $ROOT/scripts/gcp_listener_check.sh before
+ExecStart=/usr/bin/env JOSHBOX_BIND_HOST=127.0.0.1 COMFY_PORT=8188 /usr/bin/bash $ROOT/vast/start_vast.sh
 Restart=on-failure
 RestartSec=10
 [Install]
 WantedBy=multi-user.target
 EOF
 sudo systemctl daemon-reload
-sudo systemctl enable --now joshbox-gcp-wrapper.service
-log "Started supervised wrapper. Check 'sudo systemctl status joshbox-gcp-wrapper' or 'journalctl -u joshbox-gcp-wrapper -n 50'."
-log "Next: connect the dedicated Cloudflare tunnel to 127.0.0.1:8080 and securely copy VIDEO_PROXY_TOKEN to Vercel as VIDEO_PROXY_GCP_TOKEN."
-log "Existing ComfyUI model files/workflows (including any laptop-only M3_V1 changes) were NOT installed or altered."
+# enable --now alone does not restart an existing active service after
+# updating its EnvironmentFile or unit. Always apply the private bind setting.
+sudo systemctl enable joshbox-gcp-wrapper.service >/dev/null
+sudo systemctl restart joshbox-gcp-wrapper.service
+# The service may start ComfyUI first. Require a healthy local wrapper, not
+# merely a successful systemd start or a port listener.
+deadline=$((SECONDS + 220))
+while (( SECONDS < deadline )); do
+  if systemctl is-active --quiet joshbox-gcp-wrapper.service &&
+     bash "$ROOT/scripts/gcp_listener_check.sh" ready &&
+     curl -fsS --noproxy '*' --max-time 3 http://127.0.0.1:8188/system_stats >/dev/null &&
+     curl -fsS --noproxy '*' --max-time 3 http://127.0.0.1:8080/healthz >/dev/null; then
+    log "Verified supervised wrapper and ComfyUI on private listeners. Next, install and verify the dedicated GCP tunnel."
+    exit 0
+  fi
+  sleep 2
+done
+die "Private services did not become healthy. Inspect the JoshBox unit state and sanitized service logs."
