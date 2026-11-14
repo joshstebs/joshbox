@@ -2,6 +2,21 @@
 
 **Status (8 Nov 2026):** Infrastructure preparation complete; **no GCP instance has been started or rented by ChatGPT**. Google Cloud Compute isn't connected to this chat. The two-hour test-VM script is committed and offline-tested; it must be run from a laptop authenticated to the owner's GCP project. No video render has been verified.
 
+## Live tunnel investigation and repair — November 13, 2026
+
+A connected Cloudflare API inspection confirmed:
+
+- Tunnel `joshbox-gcp-l4` (`4b46e9d9-a082-4058-b24b-e9d675f3f64a`) is **inactive, with zero active connectors**.
+- DNS `gcp-gpu.syllabiq.ca` correctly points to that tunnel, and its remotely managed origin is `http://127.0.0.1:8080`. Do **not** change the hostname or wrapper port again to fix error 1033.
+- Another tunnel, `joshbox-vast`, is healthy, and its connectors report a Google Cloud egress address. Do **not** redirect GCP traffic to the Vast tunnel without independently verifying the backend identity.
+- The VM's older `/etc/cloudflared/token` file was reportedly created before the GCP tunnel existed. A running cloudflared process is not proof that it is connected to the *correct* tunnel.
+
+**Fix from an authorized VM shell:** Use `scripts/gcp_tunnel_service.sh` on the GCP VM after confirming local `http://127.0.0.1:8080/healthz` works. The repaired script now checks the entered connector token's decoded account and tunnel IDs *before* changing the service, preserves Vast, and restarts the dedicated `joshbox-gcp-tunnel.service` (rather than merely enabling an already-running service). Retrieve the *joshbox-gcp-l4* connector token from Cloudflare Zero Trust and enter it into the script's hidden interactive prompt. **Never paste this token into chat, GitHub or logs.**
+
+Then confirm the GCP tunnel actually has connections in Cloudflare; test the public /healthz URL; securely copy the GCP VM's existing private `VIDEO_PROXY_TOKEN` into Vercel production as `VIDEO_PROXY_GCP_TOKEN`; **redeploy** to make new environment settings available. Do not substitute the existing Vast token or generate an unrelated Vercel token. Finally verify authenticated /api/capabilities, owner-only mobile login, workflow availability and one complete render / private archive / download.
+
+**Cost and access caveat:** Cloudflare/Vercel connector access does not grant SSH access to the GCP VM. These VM-side tasks require a logged-in GCP operator; no VM restart, GPU stop or new GPU rental is part of this source-code repair. A Vercel READY build and a tunnel health response do not prove rendering works.
+
 ## Resources prepared (not a live GPU)
 
 - Cloudflare remotely managed Tunnel: `joshbox-gcp-l4` (ID `4b46e9d9-a082-4058-b24b-e9d675f3f64a`).
