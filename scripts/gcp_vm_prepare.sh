@@ -109,7 +109,7 @@ done
 # Refuse to claim readiness when an older unit still exposes the wrapper on
 # every interface. The Cloudflare tunnel connects through 127.0.0.1.
 if command -v ss >/dev/null 2>&1; then
-  if ss -H -ltn | awk '$4 ~ /(^|:|\\])8080$/ && ($4 ~ /^0\\.0\\.0\\.0:/ || $4 ~ /^\\*:/ || $4 ~ /^\\[::\\]:/) { found=1 } END { exit !found }'; then
+  if ss -H -ltn | awk '$4=="0.0.0.0:8080" || $4=="*:8080" || $4=="[::]:8080" { bad=1 } END { exit !bad }'; then
     die "Wrapper is bound to a wildcard/public interface on port 8080. Stop the stale wrapper, then re-run; expected 127.0.0.1:8080."
   fi
 fi
