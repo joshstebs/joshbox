@@ -7,6 +7,7 @@ on:
       - scripts/gcp_spot.py
       - scripts/gcp_vm_prepare.sh
       - scripts/gcp_tunnel_service.sh
+      - scripts/gcp_connection_check.sh
       - vast/start_vast.sh
       - tests/test_gcp_spot.py
       - .github/workflows/gcp-spot-check.yml
@@ -15,6 +16,7 @@ on:
       - scripts/gcp_spot.py
       - scripts/gcp_vm_prepare.sh
       - scripts/gcp_tunnel_service.sh
+      - scripts/gcp_connection_check.sh
       - vast/start_vast.sh
       - tests/test_gcp_spot.py
       - .github/workflows/gcp-spot-check.yml
@@ -31,6 +33,6 @@ jobs:
       - name: Syntax check
         run: |
           python -m py_compile scripts/gcp_spot.py tests/test_gcp_spot.py
-          bash -n scripts/gcp_vm_prepare.sh scripts/gcp_tunnel_service.sh vast/start_vast.sh
+          bash -n scripts/gcp_vm_prepare.sh scripts/gcp_tunnel_service.sh scripts/gcp_connection_check.sh vast/start_vast.sh
       - name: Offline launcher tests (no cloud credentials)
         run: python -m unittest discover -s tests -p test_gcp_spot.py -v
