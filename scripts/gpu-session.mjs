@@ -125,22 +125,24 @@ function otherInstancesInRegion() {
   return out.split(/\s+/).filter(Boolean).filter((name) => name !== config.instance);
 }
 
-/** Parse `scheduling.instanceTerminationAction,scheduling.maxRunDuration.seconds`. */
-export function runtimeCapFromDescribe(output) {
-  const [action = '', seconds = ''] = String(output || '').trim().split(/\s+/);
+/** Parse the recurring Compute Engine STOP policy. */
+export function runtimeCapFromDescribe(output, maxMinutes = 90) {
+  const [action = '', seconds = '', nanos = '0'] = String(output || '').trim().split(/\s+/);
   const value = Number(seconds);
-  const configured = action === 'STOP' && Number.isFinite(value) && value >= 30;
+  const fractional = Number(nanos);
+  const configured = action === 'STOP' && /^\d+$/.test(seconds) && Number.isSafeInteger(value) && value >= 30 &&
+    /^\d+$/.test(nanos) && fractional < 1e9 && value + fractional / 1e9 <= maxMinutes * 60;
   return { configured, action: action || 'none', minutes: configured ? Math.round(value / 60) : null };
 }
 
 /** Read Compute Engine's recurring stop policy for this instance. */
-function runtimeCap() {
+function runtimeCap(maxMinutes) {
   const { ok, out } = gcloud([
     'compute', 'instances', 'describe', config.instance,
     `--zone=${config.zone}`, `--project=${config.project}`,
-    '--format=value(scheduling.instanceTerminationAction,scheduling.maxRunDuration.seconds)',
+    '--format=value(scheduling.instanceTerminationAction,scheduling.maxRunDuration.seconds,scheduling.maxRunDuration.nanos)',
   ], { allowFailure: true });
-  return ok ? runtimeCapFromDescribe(out) : { configured: false, action: 'unreadable', minutes: null };
+  return ok ? runtimeCapFromDescribe(out, maxMinutes) : { configured: false, action: 'unreadable', minutes: null };
 }
 
 /** NAT may go only when both facts are confirmed. */
@@ -159,7 +161,8 @@ function waitForStatus(targets, timeoutMinutes) {
 }
 
 function startInstance(status) {
-  if (status === 'RUNNING' || status === 'STAGING') return;
+  if (status === 'RUNNING' || status === 'STAGING' || status === 'PROVISIONING') return;
+  if (status !== 'TERMINATED') throw new Error(`Cannot start from state ${status}.`);
   console.log(`starting ${config.instance}`);
   try {
     gcloud(['compute', 'instances', 'start', config.instance, `--zone=${config.zone}`,
@@ -188,19 +191,25 @@ function up() {
   // Starting from here bypasses the Studio's Start gate, so the independent
   // spend safeguard has to be enforced here: Compute Engine's recurring STOP
   // policy is the only cap that still fires when the app is not polling.
-  const cap = runtimeCap();
+  const configuredMax = Number(process.env.GCP_MAX_RUNTIME_MINUTES || '90');
+  const maxMinutes = Number.isFinite(configuredMax) && configuredMax > 0 ? configuredMax : 90;
+  const cap = runtimeCap(maxMinutes);
   if (!cap.configured) {
     throw new Error(
-      `Refusing to start: no recurring Compute Engine STOP limit is configured (saw ${cap.action}). ` +
+      `Refusing to start: no recurring Compute Engine STOP limit within ${maxMinutes} minutes (saw ${cap.action}). ` +
         'The Studio idle-stop depends on the app polling, so it cannot replace this cap. Set it first, then rerun up:\n' +
         `  gcloud compute instances set-scheduling ${config.instance} --zone=${config.zone} --project=${config.project} ` +
-        '--max-run-duration=90m --instance-termination-action=STOP',
+        '--max-run-duration=<approved-duration> --instance-termination-action=STOP',
     );
   }
   console.log(`runtime cap: ${cap.minutes} min, Compute Engine STOP`);
   // Start first: if the zone is out of capacity, no NAT is created and left
   // billing for a GPU that never came up.
   startInstance(status);
+  const currentStatus = instanceStatus();
+  if (currentStatus !== 'RUNNING') {
+    throw new Error(`NAT creation skipped: ${config.instance} is ${currentStatus}. Rerun up when it reaches RUNNING.`);
+  }
   ensureNat();
   console.log(`instance: ${instanceStatus()} · NAT present: ${natExists()}`);
   console.log('Next: open JoshBox, choose Google Cloud, confirm the workflow is ready.');

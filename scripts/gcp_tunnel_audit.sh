@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Read-only audit for competing Cloudflare tunnel units or processes on the GCP VM.
 #
-# Never prints token material: inline token arguments are redacted before display.
+# Never prints token material: raw unit commands and process arguments are omitted.
 # Nothing is disabled here. Disabling a competing unit requires a human to confirm
 # it belongs to JoshBox GCP; the command is printed, not run.
 #
@@ -15,17 +15,8 @@ command -v systemctl >/dev/null 2>&1 || {
   exit 2
 }
 
-# `--token VALUE`, `--token=VALUE`, `-t VALUE` and `TUNNEL_TOKEN=VALUE` all carry
-# a credential. `--token-file PATH` does not: the path is what identifies the role.
-redact() {
-  sed -E \
-    -e 's/(--token[=[:space:]]+)[^[:space:]]+/\1<redacted>/g' \
-    -e 's/(TUNNEL_TOKEN=)[^[:space:]]+/\1<redacted>/g'
-}
-
 role_for_unit() {
-  local unit="$1" exec
-  exec="$(systemctl show -p ExecStart --value "$unit" 2>/dev/null || true)"
+  local exec="$1"
   case "$exec" in
     *joshbox-gcp-tunnel.token*) printf 'JoshBox GCP deployment (same token file as %s)' "$OWN_UNIT" ;;
     *'/etc/cloudflared/'*) printf 'legacy cloudflared token file under /etc/cloudflared' ;;
@@ -55,8 +46,7 @@ for unit in $units; do
   printf 'COMPETING UNIT %s (%s, %s)\n' "$unit" \
     "$(systemctl is-enabled "$unit" 2>/dev/null || printf 'unknown')" \
     "$(systemctl is-active "$unit" 2>/dev/null || printf 'unknown')"
-  printf '  role: %s\n' "$(role_for_unit "$unit")"
-  printf '  exec: %s\n' "$(printf '%s' "$exec" | redact | tr '\n' ' ')"
+  printf '  role: %s\n' "$(role_for_unit "$exec")"
 done
 
 # Processes not owned by the supervised unit. MainPID is the cloudflared we expect.
@@ -71,7 +61,6 @@ for pid in $pids; do
   [[ "$pid" == "$own_pid" ]] && continue
   found=1
   printf 'COMPETING PROCESS pid %s\n' "$pid"
-  printf '  cmd: %s\n' "$(ps -o args= -p "$pid" 2>/dev/null | redact | tr '\n' ' ')"
 done
 
 if (( found == 0 )); then

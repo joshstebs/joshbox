@@ -1,3 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { regionForZone, idleCostUsd, runtimeCapFromDescribe, natRemovable } from '../scripts/gpu-session.mjs';
@@ -28,6 +33,9 @@ test('gpu:up requires a recurring Compute Engine STOP cap', () => {
   // The API's minimum duration is 30 s.
   assert.equal(runtimeCapFromDescribe('STOP\t30').configured, true);
   assert.equal(runtimeCapFromDescribe('STOP\t29').configured, false);
+  assert.equal(runtimeCapFromDescribe('STOP\t5401').configured, false);
+  assert.equal(runtimeCapFromDescribe('STOP\t5400\t1').configured, false);
+  assert.equal(runtimeCapFromDescribe('STOP\t3600', 45).configured, false);
 });
 
 test('gpu:down removes NAT only for a confirmed TERMINATED, unused NAT', () => {
@@ -39,4 +47,26 @@ test('gpu:down removes NAT only for a confirmed TERMINATED, unused NAT', () => {
   assert.equal(natRemovable('TERMINATED', ['other-vm']), false);
   // An unreadable listing must not read as "nothing else is running".
   assert.equal(natRemovable('TERMINATED', null), false);
+});
+
+test('gpu:up skips NAT while the VM is still STAGING', { skip: process.platform === 'win32' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'joshbox-gcloud-'));
+  try {
+    writeFileSync(join(dir, 'gcloud'), `#!/bin/sh
+case "$*" in
+  *scheduling.instanceTerminationAction*) printf 'STOP\\t3600\\t0\\n' ;;
+  *'--format=value(status)'*) printf 'STAGING\\n' ;;
+  *) echo unexpected-gcloud-call >&2; exit 99 ;;
+esac
+`, { mode: 0o700 });
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/gpu-session.mjs', import.meta.url)), 'up'], {
+      env: { ...process.env, PATH: dir + ':' + process.env.PATH, GCP_MAX_RUNTIME_MINUTES: '90' },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /NAT creation skipped: .* is STAGING/);
+    assert.doesNotMatch(result.stdout + result.stderr, /unexpected-gcloud-call|creating NAT|creating router/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

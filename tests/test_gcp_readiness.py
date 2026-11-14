@@ -50,8 +50,8 @@ class GcpReadinessTests(unittest.TestCase):
         self.assertEqual(self.run_script("gcp_listener_check.sh", "before").returncode, 1)
 
     def test_competing_tunnel_audit_identifies_roles_without_printing_tokens(self):
-        self.stub("pgrep", "exit 1")
-        self.stub("ps", "exit 0")
+        self.stub("pgrep", "printf '12345\\n'")
+        self.stub("ps", "printf 'cloudflared tunnel run -t PROCESSSECRET\\n'")
         self.stub(
             "systemctl",
             r'''
@@ -64,7 +64,7 @@ case "$1" in
   show)
     case "${*: -1}" in
       cloudflared.service) printf '%s\n' 'ExecStart={ path=/usr/bin/cloudflared ; argv[]=/usr/bin/cloudflared tunnel run --token-file /etc/cloudflared/token ; }' ;;
-      joshbox-tunnel.service) printf '%s\n' 'ExecStart={ path=/usr/bin/cloudflared ; argv[]=/usr/bin/cloudflared tunnel run --token SUPERSECRETVALUE ; }' ;;
+      joshbox-tunnel.service) printf '%s\n' 'ExecStart={ path=/usr/bin/cloudflared ; argv[]=/usr/bin/cloudflared tunnel run --token SUPERSECRETVALUE -t SHORTOPTIONSECRET ; }' ;;
       *) printf '%s\n' 'ExecStart={ path=/usr/bin/cron ; }' ;;
     esac ;;
   is-enabled) printf 'enabled\n' ;;
@@ -80,8 +80,9 @@ esac
         # Found by ExecStart, not by unit name.
         self.assertIn("COMPETING UNIT joshbox-tunnel.service", result.stdout)
         self.assertIn("inline token", result.stdout)
-        self.assertIn("<redacted>", result.stdout)
-        self.assertNotIn("SUPERSECRETVALUE", result.stdout + result.stderr)
+        self.assertIn("COMPETING PROCESS pid 12345", result.stdout)
+        for secret in ("SUPERSECRETVALUE", "SHORTOPTIONSECRET", "PROCESSSECRET"):
+            self.assertNotIn(secret, result.stdout + result.stderr)
         # The audit reports; it must never disable anything itself.
         self.assertNotIn("disable --now unit", result.stdout)
 
