@@ -383,7 +383,7 @@ async def archive_direct(job_id: str, request: ArchiveUploadRequest):
             expected = f'/{request.owner_id}/outputs/{job_id}/{upload.index}.mp4'
             from urllib.parse import unquote
             if (parsed.scheme != 'https' or parsed.username or parsed.password or parsed.fragment
-                or not re.fullmatch(r'[a-z0-9]+\\.private\\.blob\\.vercel-storage\\.com', parsed.hostname or '')
+                or not re.fullmatch(r'[a-z0-9]+\.private\.blob\.vercel-storage\.com', parsed.hostname or '')
                 or unquote(parsed.path) != expected):
                 raise HTTPException(422, 'Unsupported private archive destination.')
             async def chunks():
