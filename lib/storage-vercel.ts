@@ -62,6 +62,26 @@ export async function signedPrivateMediaUrl(key: string, download = false): Prom
   return url.toString();
 }
 
+/**
+ * Scoped upload capability for the trusted GPU wrapper. No Blob RW credential
+ * needs to be copied onto the VM, and a link cannot write outside this key.
+ */
+export async function signedPrivateUploadUrl(key: string, contentType: string, maxBytes: number): Promise<string> {
+  if (!KEY.test(key) || key.includes('..')) throw new Error('Invalid media storage key.');
+  const validUntil = Date.now() + 3 * 60_000;
+  const allowedContentTypes = [contentType];
+  const delegation = await issueSignedToken({
+    pathname: key, operations: ['put'], allowedContentTypes,
+    maximumSizeInBytes: maxBytes, validUntil,
+  });
+  const {presignedUrl} = await presignUrl(delegation, {
+    operation: 'put', pathname: key, access: 'private',
+    allowedContentTypes, maximumSizeInBytes: maxBytes,
+    addRandomSuffix: false, allowOverwrite: true, validUntil,
+  });
+  return presignedUrl;
+}
+
 export async function readPrivate(key: string, range: string | null = null): Promise<Response | null> {
   if (!process.env.BLOB_READ_WRITE_TOKEN) throw new Error('Private media storage is not configured.');
   if (!KEY.test(key) || key.includes('..')) return null;
