@@ -95,3 +95,20 @@
   .intro{padding-top:12px;padding-bottom:12px}
   .studio-dialog{padding:16px}
 }
+
+/* Resource-friendly gallery: no eager full-resolution thumbnails or video tags. */
+.gallery-poster {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  width:100%;
+  min-height:130px;
+  padding:1rem;
+  border:1px solid #2a4457;
+  border-radius:.7rem;
+  background:linear-gradient(135deg,#12213a,#153a41);
+  color:#b8f0ef;
+  cursor:pointer;
+  font-weight:600;
+}
+.gallery-poster:focus-visible{outline:2px solid #67e8f9;outline-offset:3px}

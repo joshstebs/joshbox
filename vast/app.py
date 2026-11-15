@@ -22,6 +22,7 @@ from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from workflow_readiness import missing_requirements, fixed_controls
+from archive_security import safe_private_blob_put_url
 from creative_catalog import read_catalog, resolve_workflow, resolve_lora, usable_loras, lora_slots, lora_choices, assert_workflow_mode
 
 DATA = Path(os.environ.get('JOSHBOX_DATA_DIR', '/workspace/joshbox-data'))
@@ -347,6 +348,53 @@ async def job_status(job_id: str, owner_id: str):
     job = get_job(job_id, owner_id)
     if job['status'] not in ('complete','failed'): start_task(job)
     return {k:v for k,v in job.items() if k != 'settings'}
+
+class ArchiveUpload(BaseModel):
+    index: int = Field(ge=0, le=7)
+    url: str = Field(min_length=1, max_length=4096)
+
+
+class ArchiveUploadRequest(BaseModel):
+    owner_id: str = Field(min_length=1, max_length=100)
+    uploads: list[ArchiveUpload] = Field(min_length=1, max_length=8)
+
+
+@app.post('/api/jobs/{job_id}/archive', dependencies=[Depends(auth)])
+async def archive_direct(job_id: str, request: ArchiveUploadRequest):
+    """Send completed MP4s GPU -> private Blob without touching Vercel Functions.
+
+    Called only by the authenticated Site, and only for that site's owner/job.
+    The scoped PUT URL expires; it is never logged or persisted.
+    """
+    job = get_job(job_id, request.owner_id)
+    if job['status'] != 'complete': raise HTTPException(409, 'Video is not finished.')
+    uploaded = []
+    async with httpx.AsyncClient(timeout=httpx.Timeout(45.0), trust_env=False, follow_redirects=False) as client:
+        for upload in request.uploads:
+            media = job.get('media', [])
+            if upload.index >= len(media) or media[upload.index].get('kind') != 'video':
+                raise HTTPException(404, 'Media not found')
+            path = DATA / job_id / f'{upload.index}.mp4'
+            if not path.is_file(): raise HTTPException(404, 'Saved video not found')
+            size = path.stat().st_size
+            if not 12 <= size <= 512 * 1024 ** 2: raise HTTPException(413, 'Video archive size is unsupported.')
+            if not safe_private_blob_put_url(upload.url, request.owner_id, job_id, upload.index):
+                raise HTTPException(422, 'Unsupported private archive destination.')
+            async def chunks():
+                with path.open('rb') as source:
+                    while True:
+                        chunk = source.read(1024 * 1024)
+                        if not chunk: break
+                        yield chunk
+            try:
+                response = await client.put(upload.url, content=chunks(),
+                                            headers={'Content-Type': 'video/mp4', 'Content-Length': str(size)})
+                response.raise_for_status()
+            except httpx.HTTPError:
+                raise HTTPException(502, 'Direct Blob archive failed; retry while the GPU is running.')
+            uploaded.append({'index': upload.index, 'size': size})
+    return {'uploaded': uploaded}
+
 
 @app.get('/api/media/{job_id}/{index}', dependencies=[Depends(auth)])
 async def media(job_id: str, index: int, owner_id: str):

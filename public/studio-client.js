@@ -8,7 +8,8 @@ import {pollDelay,MAX_POLL_FAILURES} from './job-state.js';
 const $=id=>document.getElementById(id);
 const providerLabels={default:'GPU',gcp:'Google Cloud',vast:'Vast.ai'};
 function rememberedProvider(){try{const value=localStorage.getItem('joshbox-provider');return Object.hasOwn(providerLabels,value)?value:'default';}catch{return 'default';}}
-const state={preset:presets[0],provider:rememberedProvider(),mode:'quality',workflowId:'default',loraId:'',instanceBusy:false,instanceStatus:null,capabilities:null,busy:false,unresolved:false,file:null,imageUrl:null,extension:null,current:null,jobs:[],requestId:null,pollTimer:null,pollAttempt:0,pollFailures:0,pollGeneration:0,uncertainPolls:0,logs:[]};
+function rememberedBandwidthSaver(){try{return localStorage.getItem('joshbox-bandwidth-saver')!=='false';}catch{return true;}}
+const state={preset:presets[0],provider:rememberedProvider(),bandwidthSaver:rememberedBandwidthSaver(),mode:'quality',workflowId:'default',loraId:'',instanceBusy:false,instanceStatus:null,capabilities:null,busy:false,unresolved:false,file:null,imageUrl:null,extension:null,current:null,jobs:[],requestId:null,galleryMore:false,pollTimer:null,pollAttempt:0,pollFailures:0,pollGeneration:0,uncertainPolls:0,logs:[]};
 $('provider').value=state.provider;
 function notice(text,error=false){const box=$(error?'error':'notice');box.textContent=text;box.hidden=!text;}
 function log(message){state.logs.push('['+new Date().toLocaleTimeString()+'] '+message);state.logs=state.logs.slice(-150);$('executionLog').textContent=state.logs.join('\n');}
@@ -114,6 +115,8 @@ const MAX_UNCERTAIN_POLLS=20;
 function settle(){state.busy=false;state.unresolved=false;state.requestId=null;state.pollAttempt=0;state.pollFailures=0;state.uncertainPolls=0;}
 async function monitor(id){
   clearTimeout(state.pollTimer);
+  // A hidden tab should not keep invoking serverless status endpoints.
+  if(document.hidden)return;
   const generation=++state.pollGeneration;
   try{const job=await api('/api/video/jobs/'+id);if(generation!==state.pollGeneration)return;
     state.pollFailures=0;progress(job,job.status==='complete');
@@ -174,18 +177,56 @@ async function generate(event){
 }
 async function extendCurrent(){if(!state.current||state.busy)return;const previous=state.current;$('extend').disabled=true;notice('Preparing the last frame…');try{const frame=await extractLastFrame('/api/media/'+previous.job.id+'/'+previous.index);setImage(frame,previous);$('positivePrompt').value='';updateSuggestions();notice('Last frame selected. Write the next action to generate a new clip.');$('positivePrompt').scrollIntoView({behavior:'smooth',block:'center'});$('positivePrompt').focus({preventScroll:true});}catch(e){notice(e.message,true);}finally{$('extend').disabled=false;}}
 async function applyImage(job,index){const response=await fetch('/api/media/'+job.id+'/'+index);if(!response.ok)throw new Error('Saved image could not be loaded.');const blob=await response.blob();setImage(new File([blob],'gallery-image',{type:blob.type}));$('imagePicker').close();$('positivePrompt').scrollIntoView({behavior:'smooth',block:'center'});}
-async function refreshGallery(resume=true){try{const result=await api('/api/studio');state.jobs=result.jobs;const outputs=result.jobs.filter(j=>j.status==='complete').flatMap(job=>job.media.map((media,index)=>({job,media,index})));$('gallery').replaceChildren();$('pickerImages').replaceChildren();let imageCount=0;
-  for(const {job,media,index} of outputs){const item=document.createElement('article');item.className='gallery-item';const preview=document.createElement(media.kind==='video'?'video':'img');preview.src='/api/media/'+job.id+'/'+index;if(media.kind==='video'){preview.controls=true;preview.playsInline=true;preview.preload='metadata';}else{preview.alt=job.prompt.slice(0,120);preview.loading='lazy';}
-    const prompt=document.createElement('p');prompt.textContent=job.prompt;const actions=document.createElement('div');actions.className='actions';const download=document.createElement('a');download.className='button subtle';download.textContent='↓ Download';download.href=preview.src+'?download';download.download='';const action=document.createElement('button');action.type='button';action.className='button primary';action.textContent=media.kind==='video'?'+ Extend Video':'Use image';action.onclick=()=>{if(media.kind==='video'){state.current={job,index};void extendCurrent();}else void applyImage(job,index).catch(e=>notice(e.message,true));};actions.append(download,action);item.append(preview,prompt,actions);$('gallery').append(item);
-    if(media.kind==='image'){imageCount++;const button=document.createElement('button');button.type='button';button.setAttribute('aria-label','Use image: '+job.prompt.slice(0,60));const thumbnail=document.createElement('img');thumbnail.src=preview.src;thumbnail.alt=job.prompt.slice(0,120);button.append(thumbnail);button.onclick=()=>void applyImage(job,index).catch(e=>notice(e.message,true));$('pickerImages').append(button);}}
-  if(!outputs.length){const text=document.createElement('p');text.className='hint';text.textContent='No creations saved yet. Finished videos will be archived here before they become downloadable.';$('gallery').append(text);}
+async function refreshGallery(resume=true,append=false){try{
+  const result=await api('/api/studio?offset='+(append?state.jobs.length:0));
+  state.jobs=append?[...state.jobs,...result.jobs]:result.jobs;
+  state.galleryMore=result.hasMore===true;
+  const outputs=state.jobs.filter(j=>j.status==='complete').flatMap(job=>job.media.map((media,index)=>({job,media,index})));
+  $('gallery').replaceChildren();$('pickerImages').replaceChildren();
+  let imageCount=0;
+  for(const {job,media,index} of outputs){
+    const item=document.createElement('article');item.className='gallery-item';
+    // Do not attach full-size media or video metadata requests to every card.
+    const preview=document.createElement('button');preview.type='button';preview.className='gallery-poster';
+    preview.textContent=media.kind==='video'?'▶ Play video':'▧ Use image';
+    preview.setAttribute('aria-label',(media.kind==='video'?'Play video: ':'Use image: ')+job.prompt.slice(0,80));
+    preview.onclick=()=>{if(media.kind==='video'){mountVideo(job,index);$('videoPlayer').scrollIntoView({behavior:'smooth',block:'center'});void $('videoPlayer').play().catch(()=>{});}else void applyImage(job,index).catch(e=>notice(e.message,true));};
+    const prompt=document.createElement('p');prompt.textContent=job.prompt;
+    const actions=document.createElement('div');actions.className='actions';
+    const download=document.createElement('a');download.className='button subtle';download.textContent='↓ Download';
+    download.href='/api/media/'+job.id+'/'+index+'?download';download.download='';
+    const action=document.createElement('button');action.type='button';action.className='button primary';action.textContent=media.kind==='video'?'+ Extend Video':'Use image';
+    action.onclick=()=>{if(media.kind==='video'){state.current={job,index};void extendCurrent();}else void applyImage(job,index).catch(e=>notice(e.message,true));};
+    const preserve=document.createElement('button');preserve.type='button';preserve.className='button subtle';
+    preserve.textContent=media.keep?'★ Kept':'☆ Keep';
+    preserve.setAttribute('aria-label',media.keep?'Remove permanent retention':'Keep this creation permanently');
+    preserve.onclick=async()=>{
+      preserve.disabled=true;
+      try{
+        await api('/api/preserve/'+job.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({index,keep:!media.keep})});
+        await refreshGallery(false);
+        notice(!media.keep?'Saved permanently: automatic cleanup will skip this output.':'Automatic cleanup will apply after the retention period.');
+      }catch(e){notice(e.message,true);}finally{preserve.disabled=false;}
+    };
+    actions.append(download,action,preserve);item.append(preview,prompt,actions);$('gallery').append(item);
+    if(media.kind==='image'){
+      imageCount++;const button=document.createElement('button');button.type='button';
+      button.textContent='▧ '+job.prompt.slice(0,60);
+      button.setAttribute('aria-label','Use image: '+job.prompt.slice(0,60));
+      button.onclick=()=>void applyImage(job,index).catch(e=>notice(e.message,true));
+      $('pickerImages').append(button);
+    }
+  }
+  if(!outputs.length&&!append){const text=document.createElement('p');text.className='hint';text.textContent='No creations saved yet. Finished videos will be archived here before they become downloadable.';$('gallery').append(text);}
+  if(state.galleryMore){const more=document.createElement('button');more.type='button';more.className='button subtle';more.textContent='Load older creations';more.onclick=()=>void refreshGallery(false,true);$('gallery').append(more);}
   $('pickerEmpty').hidden=imageCount>0;
-  const pending=result.jobs.find(j=>j.backend==='proxy'&&!['complete','failed'].includes(j.status));if(resume&&pending&&!state.busy){
+  const pending=state.jobs.find(j=>j.backend==='proxy'&&!['complete','failed'].includes(j.status));
+  if(resume&&pending&&!state.busy){
     const provider=Object.hasOwn(providerLabels,pending.provider)?pending.provider:'default';
     if(provider!==state.provider){state.provider=provider;$('provider').value=provider;void checkConnection();}
     state.requestId=pending.id;state.busy=true;applyCapabilities();void monitor(pending.id);
   }
-  const latest=outputs.find(x=>x.media.kind==='video');if(latest&&!state.current)mountVideo(latest.job,latest.index);
+  const latest=outputs.find(x=>x.media.kind==='video');if(latest&&!state.current&&!state.bandwidthSaver)mountVideo(latest.job,latest.index);
 }catch(e){notice(e.message,true);}}
 
 function updateDuration(){$('durationReadout').textContent='~'+(Number($('frames').value)/Number($('fps').value)).toFixed(1)+' seconds · '+$('frames').value+' frames at '+$('fps').value+' FPS';}
@@ -203,7 +244,9 @@ $('boost').onchange=()=>{state.workflowId='default';state.loraId='';state.mode=$
 $('randomSeed').onchange=applyCapabilities;$('generationForm').addEventListener('submit',generate);
 $('loopVideo').onchange=()=>{$('videoPlayer').loop=$('loopVideo').checked;};
 $('fullscreen').onclick=()=>{$('videoPlayer').requestFullscreen?.().catch(()=>notice('Fullscreen is unavailable on this device. Use the player controls.'));};
-$('extend').onclick=()=>void extendCurrent();$('checkConnection').onclick=()=>void checkConnection();$('refreshGallery').onclick=()=>void refreshGallery();$('abandon').onclick=()=>void abandonJob();
+$('extend').onclick=()=>void extendCurrent();$('checkConnection').onclick=()=>void checkConnection();$('refreshGallery').onclick=()=>void refreshGallery();
+$('bandwidthSaver').checked=state.bandwidthSaver;
+$('bandwidthSaver').onchange=()=>{state.bandwidthSaver=$('bandwidthSaver').checked;try{localStorage.setItem('joshbox-bandwidth-saver',String(state.bandwidthSaver));}catch{}notice(state.bandwidthSaver?'Bandwidth saver enabled: the gallery loads no full-size previews until you choose one.':'Bandwidth saver disabled.');};$('abandon').onclick=()=>void abandonJob();
 $('provider').addEventListener('change',()=>{
   if(state.busy||state.unresolved){$('provider').value=state.provider;return;}
   state.provider=$('provider').value;state.workflowId='default';state.loraId='';state.instanceStatus=null;
@@ -272,6 +315,6 @@ async function changeInstance(action){
 $('refreshInstance').onclick=()=>void checkInstance();
 $('startInstance').onclick=()=>void changeInstance('start');
 $('stopInstance').onclick=()=>void changeInstance('stop');
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){void checkInstance();if(state.requestId&&!state.busy)void monitor(state.requestId);}});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){void checkInstance();if(state.requestId)void monitor(state.requestId);}});
 
 updateSuggestions();applyCapabilities();void checkConnection();void checkInstance();void refreshGallery();
