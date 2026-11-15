@@ -8,7 +8,8 @@ import {pollDelay,MAX_POLL_FAILURES} from './job-state.js';
 const $=id=>document.getElementById(id);
 const providerLabels={default:'GPU',gcp:'Google Cloud',vast:'Vast.ai'};
 function rememberedProvider(){try{const value=localStorage.getItem('joshbox-provider');return Object.hasOwn(providerLabels,value)?value:'default';}catch{return 'default';}}
-const state={preset:presets[0],provider:rememberedProvider(),mode:'quality',workflowId:'default',loraId:'',instanceBusy:false,instanceStatus:null,capabilities:null,busy:false,unresolved:false,file:null,imageUrl:null,extension:null,current:null,jobs:[],requestId:null,galleryMore:false,pollTimer:null,pollAttempt:0,pollFailures:0,pollGeneration:0,uncertainPolls:0,logs:[]};
+function rememberedBandwidthSaver(){try{return localStorage.getItem('joshbox-bandwidth-saver')!=='false';}catch{return true;}}
+const state={preset:presets[0],provider:rememberedProvider(),bandwidthSaver:rememberedBandwidthSaver(),mode:'quality',workflowId:'default',loraId:'',instanceBusy:false,instanceStatus:null,capabilities:null,busy:false,unresolved:false,file:null,imageUrl:null,extension:null,current:null,jobs:[],requestId:null,galleryMore:false,pollTimer:null,pollAttempt:0,pollFailures:0,pollGeneration:0,uncertainPolls:0,logs:[]};
 $('provider').value=state.provider;
 function notice(text,error=false){const box=$(error?'error':'notice');box.textContent=text;box.hidden=!text;}
 function log(message){state.logs.push('['+new Date().toLocaleTimeString()+'] '+message);state.logs=state.logs.slice(-150);$('executionLog').textContent=state.logs.join('\n');}
@@ -225,7 +226,7 @@ async function refreshGallery(resume=true,append=false){try{
     if(provider!==state.provider){state.provider=provider;$('provider').value=provider;void checkConnection();}
     state.requestId=pending.id;state.busy=true;applyCapabilities();void monitor(pending.id);
   }
-  const latest=outputs.find(x=>x.media.kind==='video');if(latest&&!state.current)mountVideo(latest.job,latest.index);
+  const latest=outputs.find(x=>x.media.kind==='video');if(latest&&!state.current&&!state.bandwidthSaver)mountVideo(latest.job,latest.index);
 }catch(e){notice(e.message,true);}}
 
 function updateDuration(){$('durationReadout').textContent='~'+(Number($('frames').value)/Number($('fps').value)).toFixed(1)+' seconds · '+$('frames').value+' frames at '+$('fps').value+' FPS';}
@@ -243,7 +244,9 @@ $('boost').onchange=()=>{state.workflowId='default';state.loraId='';state.mode=$
 $('randomSeed').onchange=applyCapabilities;$('generationForm').addEventListener('submit',generate);
 $('loopVideo').onchange=()=>{$('videoPlayer').loop=$('loopVideo').checked;};
 $('fullscreen').onclick=()=>{$('videoPlayer').requestFullscreen?.().catch(()=>notice('Fullscreen is unavailable on this device. Use the player controls.'));};
-$('extend').onclick=()=>void extendCurrent();$('checkConnection').onclick=()=>void checkConnection();$('refreshGallery').onclick=()=>void refreshGallery();$('abandon').onclick=()=>void abandonJob();
+$('extend').onclick=()=>void extendCurrent();$('checkConnection').onclick=()=>void checkConnection();$('refreshGallery').onclick=()=>void refreshGallery();
+$('bandwidthSaver').checked=state.bandwidthSaver;
+$('bandwidthSaver').onchange=()=>{state.bandwidthSaver=$('bandwidthSaver').checked;try{localStorage.setItem('joshbox-bandwidth-saver',String(state.bandwidthSaver));}catch{}notice(state.bandwidthSaver?'Bandwidth saver enabled: the gallery loads no full-size previews until you choose one.':'Bandwidth saver disabled.');};$('abandon').onclick=()=>void abandonJob();
 $('provider').addEventListener('change',()=>{
   if(state.busy||state.unresolved){$('provider').value=state.provider;return;}
   state.provider=$('provider').value;state.workflowId='default';state.loraId='';state.instanceStatus=null;
