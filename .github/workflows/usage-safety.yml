@@ -7,7 +7,7 @@ permissions:
 jobs:
   cost-safety:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,3 +23,5 @@ jobs:
           corepack pnpm install --frozen-lockfile
       - name: Check Next.js TypeScript contracts
         run: corepack pnpm exec tsc --noEmit
+      - name: Compile production Next.js bundle (no deploy)
+        run: corepack pnpm exec next build
