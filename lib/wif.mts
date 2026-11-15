@@ -20,6 +20,18 @@ export function wifConfig(env: WifEnv): WifConfig {
   return { provider, account, oidc };
 }
 
+type RequestHeaders = { headers?: { get(name: string): string | null } };
+
+/** Vercel supplies the runtime OIDC token on the incoming request, not in the
+ *  process environment. Prefer the header, accept the build-time env fallback,
+ *  and never return a blank value or expose the token. */
+export function requestOidcToken(request?: RequestHeaders | null, fallback?: string | null): string | undefined {
+  const header = request?.headers?.get('x-vercel-oidc-token');
+  if (typeof header === 'string' && header.trim()) return header.trim();
+  const env = typeof fallback === 'string' ? fallback.trim() : '';
+  return env || undefined;
+}
+
 export const wifStsBody = (wif: NonNullable<WifConfig>) => ({
   grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
   audience: '//iam.googleapis.com/' + wif.provider,

@@ -3,6 +3,7 @@ import { defineConfig } from '@playwright/test';
 // Emulated viewports, not real devices. Real iPhone/Android confirmations are
 // listed as remaining work in the PR; these tests are the regression net.
 const viewports = [
+  { name: 'desktop-1280', width: 1280, height: 800 },
   { name: 'iphone-se-320', width: 320, height: 568 },
   { name: 'android-360', width: 360, height: 740 },
   { name: 'iphone-390', width: 390, height: 844 },

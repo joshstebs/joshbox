@@ -2,7 +2,7 @@ import {endpoint} from './engine.mts';
 import {bindings,ApiError} from './server';
 import {videoProviders,parseVideoProviderValue,type VideoProvider} from './video-provider.mts';
 import {ARCHIVE_BUDGET_MS} from './job-state.mts';
-export {videoProviders,videoJobRemoteId,videoJobProvider} from './video-provider.mts';
+export {videoProviders,videoJobRemoteId,videoJobProvider,remoteProvider} from './video-provider.mts';
 export type {VideoProvider};
 
 // Control calls are short. A media copy gets the archive budget, which is

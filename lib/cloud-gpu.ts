@@ -1,6 +1,6 @@
 import {bindings,ApiError} from './server';
 import {gcpInstanceUrl,vastInstanceUrl,actionAllowed,gcpRuntimeGuard,runtimeState,estimatedCostUsd,type ManagedProvider,type InstanceAction} from './instance-controls.mts';
-import {wifConfig,wifStsBody,type WifConfig} from './wif.mts';
+import {wifConfig,wifStsBody,requestOidcToken,type WifConfig} from './wif.mts';
 
 type GpuStatus={
   provider:ManagedProvider;configured:boolean;name:string;status:string;hourlyUsd:number|null;
@@ -25,9 +25,18 @@ function gcpEnv(){
   return {project:env.GCP_INSTANCE_PROJECT,zone:env.GCP_INSTANCE_ZONE,name:env.GCP_INSTANCE_NAME,json:env.GCP_SERVICE_ACCOUNT_JSON||null};
 }
 
-function hasGcpAuth(){
+type OidcRequest={headers:{get(name:string):string|null}};
+function wifFromRequest(request?:OidcRequest|null){
   const env=bindings();
-  return !!env.GCP_SERVICE_ACCOUNT_JSON||!!wifConfig(env);
+  return wifConfig({
+    GCP_WIF_PROVIDER:env.GCP_WIF_PROVIDER,
+    GCP_WIF_SERVICE_ACCOUNT:env.GCP_WIF_SERVICE_ACCOUNT,
+    VERCEL_OIDC_TOKEN:requestOidcToken(request,env.VERCEL_OIDC_TOKEN),
+  });
+}
+function hasGcpAuth(request?:OidcRequest|null){
+  const env=bindings();
+  return !!env.GCP_SERVICE_ACCOUNT_JSON||!!wifFromRequest(request);
 }
 
 async function federatedToken(wif:NonNullable<WifConfig>):Promise<string>{
@@ -53,14 +62,10 @@ function vastEnv(){
   if(!env.VAST_API_KEY||!env.VAST_INSTANCE_ID)return null;
   return {key:env.VAST_API_KEY,id:env.VAST_INSTANCE_ID};
 }
-export function gpuConfigured(provider:ManagedProvider){return provider==='gcp'?!!gcpEnv()&&hasGcpAuth():!!vastEnv();}
-async function gcpToken(json:string|null):Promise<string>{
+export function gpuConfigured(provider:ManagedProvider,request?:OidcRequest|null){return provider==='gcp'?!!gcpEnv()&&hasGcpAuth(request):!!vastEnv();}
+async function gcpToken(json:string|null,request?:OidcRequest|null):Promise<string>{
   if(!json){
-    const wif=wifConfig({
-      GCP_WIF_PROVIDER:process.env.GCP_WIF_PROVIDER,
-      GCP_WIF_SERVICE_ACCOUNT:process.env.GCP_WIF_SERVICE_ACCOUNT,
-      VERCEL_OIDC_TOKEN:process.env.VERCEL_OIDC_TOKEN,
-    });
+    const wif=wifFromRequest(request);
     if(!wif)throw new ApiError('Google Cloud instance control needs a service account key or Vercel OIDC federation.',503);
     return federatedToken(wif);
   }
@@ -109,10 +114,10 @@ async function providerFetch(url:string,init:RequestInit,provider:ManagedProvide
     throw new ApiError(`${label} did not respond in time. Try again in a moment.`,timeout?504:502);
   }
 }
-async function gcpRequest(action?:InstanceAction):Promise<Record<string,unknown>>{
+async function gcpRequest(action?:InstanceAction,request?:OidcRequest|null):Promise<Record<string,unknown>>{
   const c=gcpEnv();if(!c)throw new ApiError('Google Cloud instance control is not configured.',503);
   let base:string;try{base=gcpInstanceUrl(c.project,c.zone,c.name);}catch{throw new ApiError('Google Cloud instance target is invalid.',503);}
-  const token=await gcpToken(c.json);
+  const token=await gcpToken(c.json,request);
   const response=await providerFetch(base+(action?'/'+action:''),{method:action?'POST':'GET',headers:{Authorization:'Bearer '+token}},'gcp');
   return checkedJson(response,'gcp');
 }
@@ -124,12 +129,12 @@ async function vastRequest(action?:InstanceAction):Promise<Record<string,unknown
   if(action&&result.success===false)throw new ApiError('Vast.ai refused the operation. Check available capacity and your account.',409);
   return result;
 }
-export async function gpuStatus(provider:ManagedProvider):Promise<GpuStatus>{
-  if(!gpuConfigured(provider))return {provider,configured:false,name:provider==='gcp'?'Google Cloud':'Vast.ai',status:'unconfigured',hourlyUsd:null};
+export async function gpuStatus(provider:ManagedProvider,request?:OidcRequest|null):Promise<GpuStatus>{
+  if(!gpuConfigured(provider,request))return {provider,configured:false,name:provider==='gcp'?'Google Cloud':'Vast.ai',status:'unconfigured',hourlyUsd:null};
   const limits=runtimeLimits();
   if(provider==='gcp'){
     const env=gcpEnv();
-    const result=await gcpRequest();
+    const result=await gcpRequest(undefined,request);
     const machine=String(result.machineType||'');
     const status=String(result.status||'unknown');
     const startedAt=typeof result.lastStartTimestamp==='string'?result.lastStartTimestamp:null;
@@ -167,12 +172,12 @@ export async function gpuStatus(provider:ManagedProvider):Promise<GpuStatus>{
     canStart:actionAllowed('vast','start',status),canStop:actionAllowed('vast','stop',status),
   };
 }
-export async function gpuChange(provider:ManagedProvider,action:InstanceAction){
-  const status=await gpuStatus(provider);
+export async function gpuChange(provider:ManagedProvider,action:InstanceAction,request?:OidcRequest|null){
+  const status=await gpuStatus(provider,request);
   if(!status.configured)throw new ApiError('Instance controls are not configured.',503);
   if(provider==='gcp'&&action==='start'&&status.startBlockedReason)throw new ApiError(status.startBlockedReason,409);
   if(!actionAllowed(provider,action,status.status))throw new ApiError('The instance is '+status.status+'. Refresh its status before trying this action.',409);
-  if(provider==='gcp')await gcpRequest(action);
+  if(provider==='gcp')await gcpRequest(action,request);
   else await vastRequest(action);
   return {provider,action,accepted:true,message:action==='start'?(provider==='gcp'?'Start requested. If dedicated NAT was removed, restore it from the GCP runbook and recheck the Studio connection.':'Start requested. The GPU and JoshBox workflow may need time to initialize.'):'Stop requested. Storage charges may continue.'};
 }

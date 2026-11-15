@@ -45,6 +45,34 @@ export function isExpired(status: string, updatedAt: number, now = Date.now(), m
   return now - updatedAt > maxAge;
 }
 
+export type PriorJobState = { status: string; updatedAt: number; remoteId?: string | null };
+export type PriorJobDecision =
+  | 'none'          // no job with this id yet
+  | 'complete'      // already saved; return it instead of rendering again
+  | 'resume'        // same GPU, still active; poll instead of resubmitting
+  | 'expired'       // same GPU, but the attempt can never finish
+  | 'reclaim'       // different GPU and the old attempt is finished or expired
+  | 'conflict-provider' // different GPU, still active there
+  | 'conflict-failed'   // same GPU, already failed
+  | 'conflict-other';   // id belongs to a non-proxy (legacy) job
+
+/** Decides whether a client request ID may be reused when the selected GPU
+ *  provider changes. A request id is only an idempotency key scoped to one
+ *  user: a provider switch changes the remote id, so it must not read as
+ *  "another job". A live attempt on another GPU still blocks a second render,
+ *  and a failed or expired attempt may be reclaimed for the new provider. */
+export function decidePriorJob(prior: PriorJobState | null | undefined, remoteId: string, now = Date.now()): PriorJobDecision {
+  if (!prior) return 'none';
+  if (prior.status === 'complete') return 'complete';
+  if (typeof prior.remoteId !== 'string') return 'conflict-other';
+  if (prior.remoteId === remoteId) {
+    if (prior.status === 'failed') return 'conflict-failed';
+    return isExpired(prior.status, prior.updatedAt, now) ? 'expired' : 'resume';
+  }
+  if (prior.status === 'failed' || isExpired(prior.status, prior.updatedAt, now)) return 'reclaim';
+  return 'conflict-provider';
+}
+
 /** GPU stop guard: only recent unfinished work may block a shutdown. */
 export function isBlockingJobStatus(status: string, updatedAt: number, now = Date.now()): boolean {
   if (!isActive(status)) return false;
