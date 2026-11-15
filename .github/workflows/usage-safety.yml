@@ -17,3 +17,9 @@ jobs:
         run: node --experimental-strip-types --test tests/media-retention.test.mjs tests/transfer-budget.test.mjs
       - name: Verify private Blob destination allowlist
         run: python3 -m unittest discover -s vast -p test_archive_security.py -v
+      - name: Install locked Next.js dependencies
+        run: |
+          corepack enable
+          corepack pnpm install --frozen-lockfile
+      - name: Check Next.js TypeScript contracts
+        run: corepack pnpm exec tsc --noEmit
