@@ -9,7 +9,7 @@ export const dynamic='force-dynamic';
 export async function GET(request:Request,{params}:{params:Promise<{id:string;index:string}>}){
   try{
     const userId=await owner(),{id,index}=await params;
-    if(!/^\\d$/.test(index))throw new ApiError('Output not found.',404);
+    if(!/^\d$/.test(index))throw new ApiError('Output not found.',404);
     const job=await getDb().select().from(jobs).where(and(eq(jobs.id,id),eq(jobs.userId,userId))).get();
     const media=job?JSON.parse(job.media)[Number(index)]:null;
     if(!media?.key||typeof media.key!=='string'||!media.key.startsWith(userId+'/outputs/'+id+'/'))throw new ApiError('Output not found.',404);
