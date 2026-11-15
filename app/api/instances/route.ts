@@ -19,13 +19,13 @@ export async function GET(request:Request){
   try{
     const user=await owner();
     const provider=managedProvider(new URL(request.url).searchParams.get('provider'));
-    let status=await gpuStatus(provider);
+    let status=await gpuStatus(provider,request);
     // Server-side maximum runtime: a started instance is stopped once its
     // window expires, unless a render that could still finish is in flight.
     if(provider==='gcp'&&status.status==='RUNNING'&&status.autoStopAt&&Date.now()>Date.parse(status.autoStopAt)){
       if((await blockingJobs(user)).length===0){
-        await gpuChange(provider,'stop');
-        status=await gpuStatus(provider);
+        await gpuChange(provider,'stop',request);
+        status=await gpuStatus(provider,request);
         return Response.json({...status,autoStopped:true,message:status.status==='TERMINATED'?'Maximum runtime reached. The instance stopped.':'Maximum runtime reached. A stop was requested.'},{headers:{'Cache-Control':'private, no-store'}});
       }
     }
@@ -50,6 +50,6 @@ export async function POST(request:Request){
         throw new ApiError(`A video render is still unfinished (started ${minutes} min ago). Wait for it to save, or use Stop monitoring in the Studio once it is stale.`,409);
       }
     }
-    return Response.json(await gpuChange(provider,action),{headers:{'Cache-Control':'private, no-store'}});
+    return Response.json(await gpuChange(provider,action,request),{headers:{'Cache-Control':'private, no-store'}});
   }catch(error){return fail(error);}
 }

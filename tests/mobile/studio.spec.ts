@@ -20,6 +20,18 @@ async function stubApi(page: Page) {
   await page.route('**/api/media/**', route => route.fulfill({ status: 404, contentType: 'text/plain', body: 'no media' }));
 }
 
+async function stubInstanceState(page: Page, payload: Record<string, unknown>) {
+  await page.unroute('**/api/instances**');
+  await page.route('**/api/instances**', route => route.fulfill(stub(payload)));
+}
+
+async function openWithProvider(page: Page, provider: 'default' | 'gcp' | 'vast') {
+  await page.addInitScript(value => {
+    try { localStorage.setItem('joshbox-provider', value); } catch {}
+  }, provider);
+  await page.goto('/studio.html');
+}
+
 const viewportOf = (testInfo: { project: { use: { viewport?: { width: number; height: number } | null } } }) =>
   testInfo.project.use.viewport ?? { width: 390, height: 844 };
 
@@ -79,16 +91,20 @@ test('form fields use 16px type so iOS does not zoom and stay zoomed', async ({ 
   }
 });
 
-test('primary controls meet the 44px touch target', async ({ page }) => {
+test('primary controls meet the 44px touch target', async ({ page }, testInfo) => {
+  const { width } = viewportOf(testInfo);
   await page.goto('/studio.html');
-  for (const selector of ['#generate', '#qualityMode', '#fastMode', '#checkConnection', '.mobile-dock a', '.duration-picks button', '.random-toggle']) {
+  const selectors = ['#generate', '#qualityMode', '#fastMode', '#checkConnection', '.duration-picks button', '.random-toggle'];
+  if (width < 1024) selectors.push('.mobile-dock a');
+  for (const selector of selectors) {
     const box = await page.locator(selector).first().boundingBox();
     expect(box, selector).not.toBeNull();
     expect(box?.height ?? 0, selector).toBeGreaterThanOrEqual(43.5);
   }
 });
 
-test('the dock steps aside while a field has the keyboard', async ({ page }) => {
+test('the dock steps aside while a field has the keyboard', async ({ page }, testInfo) => {
+  test.skip(viewportOf(testInfo).width >= 1024, 'desktop has no dock');
   await page.goto('/studio.html');
   const dock = page.locator('.mobile-dock');
   await page.locator('#positivePrompt').focus();
@@ -100,6 +116,7 @@ test('the dock steps aside while a field has the keyboard', async ({ page }) => 
 test('landscape keeps the empty preview from eating the fold', async ({ page }, testInfo) => {
   const { width, height } = viewportOf(testInfo);
   test.skip(width < height, 'portrait viewport');
+  test.skip(width >= 1024, 'desktop layout keeps a larger preview');
   await page.goto('/studio.html');
   const box = await page.locator('#emptyPreview').boundingBox();
   expect(box?.height ?? 0).toBeLessThanOrEqual(200);
@@ -111,4 +128,56 @@ test('headings are not clipped at this width', async ({ page }) => {
     const clipped = await page.locator(selector).first().evaluate(el => el.scrollWidth > el.clientWidth + 1);
     expect(clipped, selector).toBe(false);
   }
+});
+
+// The server is the source of truth for what the buttons may do. These stubs
+// mirror the payloads GET /api/instances actually returns for the live VM.
+test('unmanaged provider keeps Start, Stop and Check disabled', async ({ page }) => {
+  await openWithProvider(page, 'default');
+  await expect(page.locator('#instanceStatus')).toHaveText('Select a managed GPU');
+  await expect(page.locator('#startInstance')).toBeDisabled();
+  await expect(page.locator('#stopInstance')).toBeDisabled();
+  await expect(page.locator('#refreshInstance')).toBeDisabled();
+});
+
+test('a terminated VM with a valid STOP cap enables Start only', async ({ page }) => {
+  await stubInstanceState(page, {
+    provider: 'gcp', configured: true, name: 'joshbox-gcp-useast4', zone: 'us-east4-a',
+    machineType: 'g2-standard-16', status: 'TERMINATED', hourlyUsd: null,
+    estimatedHourlyUsd: 0.72, estimatedCostUsd: 0,
+    canStart: true, canStop: false, runtimeGuard: { configured: true, deadline: null },
+  });
+  await openWithProvider(page, 'gcp');
+  await expect(page.locator('#instanceStatus')).toHaveText('TERMINATED');
+  await expect(page.locator('#instanceDescription')).toContainText('joshbox-gcp-useast4');
+  await expect(page.locator('#startInstance')).toBeEnabled();
+  await expect(page.locator('#stopInstance')).toBeDisabled();
+  await expect(page.locator('#instanceCost')).toContainText('≈$0.72/hr');
+});
+
+test('a terminated VM whose cap exceeds the Studio budget keeps Start disabled', async ({ page }) => {
+  await stubInstanceState(page, {
+    provider: 'gcp', configured: true, name: 'joshbox-gcp-useast4', status: 'TERMINATED',
+    canStart: false, canStop: false, runtimeGuard: { configured: false, deadline: null },
+    startBlockedReason: 'Set a recurring Compute Engine STOP limit of 90 minutes or less before starting from Studio.',
+  });
+  await openWithProvider(page, 'gcp');
+  await expect(page.locator('#startInstance')).toBeDisabled();
+  await expect(page.locator('#stopInstance')).toBeDisabled();
+  await expect(page.locator('#instanceCost')).toContainText('recurring Compute Engine STOP limit');
+});
+
+test('a running VM enables Stop and shows the Cloud shutdown deadline', async ({ page }) => {
+  await stubInstanceState(page, {
+    provider: 'gcp', configured: true, name: 'joshbox-gcp-useast4', status: 'RUNNING',
+    estimatedHourlyUsd: 0.72, estimatedCostUsd: 0.14, elapsedMinutes: 12,
+    canStart: false, canStop: true,
+    runtimeGuard: { configured: true, deadline: '2026-11-15T02:00:00.000Z' },
+    autoStopAt: '2026-11-15T01:30:00.000Z',
+  });
+  await openWithProvider(page, 'gcp');
+  await expect(page.locator('#instanceStatus')).toHaveText('RUNNING');
+  await expect(page.locator('#startInstance')).toBeDisabled();
+  await expect(page.locator('#stopInstance')).toBeEnabled();
+  await expect(page.locator('#instanceCost')).toContainText('Google Cloud shutdown');
 });
