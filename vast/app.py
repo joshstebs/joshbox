@@ -22,6 +22,7 @@ from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from workflow_readiness import missing_requirements, fixed_controls
+from archive_security import safe_private_blob_put_url
 from creative_catalog import read_catalog, resolve_workflow, resolve_lora, usable_loras, lora_slots, lora_choices, assert_workflow_mode
 
 DATA = Path(os.environ.get('JOSHBOX_DATA_DIR', '/workspace/joshbox-data'))
@@ -377,14 +378,7 @@ async def archive_direct(job_id: str, request: ArchiveUploadRequest):
             if not path.is_file(): raise HTTPException(404, 'Saved video not found')
             size = path.stat().st_size
             if not 12 <= size <= 512 * 1024 ** 2: raise HTTPException(413, 'Video archive size is unsupported.')
-            parsed = urlparse(upload.url)
-            # The signed URL may authorize exactly one private Blob pathname.
-            # Never let a compromised upstream request turn this into SSRF.
-            expected = f'/{request.owner_id}/outputs/{job_id}/{upload.index}.mp4'
-            from urllib.parse import unquote
-            if (parsed.scheme != 'https' or parsed.username or parsed.password or parsed.fragment
-                or not re.fullmatch(r'[a-z0-9]+\.private\.blob\.vercel-storage\.com', parsed.hostname or '')
-                or unquote(parsed.path) != expected):
+            if not safe_private_blob_put_url(upload.url, request.owner_id, job_id, upload.index):
                 raise HTTPException(422, 'Unsupported private archive destination.')
             async def chunks():
                 with path.open('rb') as source:
