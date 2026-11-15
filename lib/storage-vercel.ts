@@ -1,5 +1,5 @@
 /** Private Vercel Blob storage; every read must be guarded by an owner-scoped job lookup. */
-import { get, put, head, del } from '@vercel/blob';
+import { get, put, head, del, issueSignedToken, presignUrl } from '@vercel/blob';
 import 'server-only';
 
 type Payload = Uint8Array | ArrayBuffer | ReadableStream<Uint8Array>;
@@ -32,6 +32,34 @@ export async function privateObjectSize(url: string): Promise<number | null> {
 
 export async function discardPrivate(url: string): Promise<void> {
   try { await del(url); } catch { /* best effort */ }
+}
+
+/**
+ * Browser-facing private GET URL. The delegation is scoped to one object and
+ * one operation, and neither the write token nor the client signing token
+ * leaves the server. The resulting URL can be used directly for byte ranges.
+ * Treat it as a bearer capability until expiry; don't log or cache it.
+ */
+export async function signedPrivateMediaUrl(key: string, download = false): Promise<string> {
+  if (!KEY.test(key) || key.includes('..')) throw new Error('Invalid media storage key.');
+  const validUntil = Date.now() + 10 * 60_000;
+  const delegation = await issueSignedToken({
+    pathname: key,
+    operations: ['get'],
+    validUntil,
+  });
+  const { presignedUrl } = await presignUrl(delegation, {
+    pathname: key,
+    operation: 'get',
+    access: 'private',
+    validUntil,
+  });
+  // Blob supports the standard download query flag. It changes the browser's
+  // disposition, not the scope (pathname / operation) of the signed capability.
+  if (!download) return presignedUrl;
+  const url = new URL(presignedUrl);
+  url.searchParams.set('download', '1');
+  return url.toString();
 }
 
 export async function readPrivate(key: string, range: string | null = null): Promise<Response | null> {
