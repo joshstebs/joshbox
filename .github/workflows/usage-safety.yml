@@ -1,0 +1,19 @@
+name: JoshBox Transfer Safety Checks
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cost-safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify media retention and byte-path invariants
+        run: node --experimental-strip-types --test tests/media-retention.test.mjs tests/transfer-budget.test.mjs
+      - name: Verify private Blob destination allowlist
+        run: python3 -m unittest discover -s vast -p test_archive_security.py -v
