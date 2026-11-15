@@ -196,7 +196,18 @@ async function refreshGallery(resume=true,append=false){try{
     download.href='/api/media/'+job.id+'/'+index+'?download';download.download='';
     const action=document.createElement('button');action.type='button';action.className='button primary';action.textContent=media.kind==='video'?'+ Extend Video':'Use image';
     action.onclick=()=>{if(media.kind==='video'){state.current={job,index};void extendCurrent();}else void applyImage(job,index).catch(e=>notice(e.message,true));};
-    actions.append(download,action);item.append(preview,prompt,actions);$('gallery').append(item);
+    const preserve=document.createElement('button');preserve.type='button';preserve.className='button subtle';
+    preserve.textContent=media.keep?'★ Kept':'☆ Keep';
+    preserve.setAttribute('aria-label',media.keep?'Remove permanent retention':'Keep this creation permanently');
+    preserve.onclick=async()=>{
+      preserve.disabled=true;
+      try{
+        await api('/api/preserve/'+job.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({index,keep:!media.keep})});
+        await refreshGallery(false);
+        notice(!media.keep?'Saved permanently: automatic cleanup will skip this output.':'Automatic cleanup will apply after the retention period.');
+      }catch(e){notice(e.message,true);}finally{preserve.disabled=false;}
+    };
+    actions.append(download,action,preserve);item.append(preview,prompt,actions);$('gallery').append(item);
     if(media.kind==='image'){
       imageCount++;const button=document.createElement('button');button.type='button';
       button.textContent='▧ '+job.prompt.slice(0,60);
