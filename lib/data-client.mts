@@ -1,5 +1,12 @@
 /** Server-only bridge to the existing authenticated JoshBox Cloudflare D1 data service. */
 export type SqlMethod = 'run'|'all'|'values'|'get';
+
+/** Drizzle sqlite-proxy expects one row array or undefined for a get query.
+ * An empty array is truthy and is incorrectly mapped as a real, all-undefined row. */
+export function shapeDataServiceRows(method:SqlMethod,rows:unknown[][]):unknown[]|unknown[][]|undefined{
+  return method==='get'?rows[0]:rows;
+}
+
 export async function queryDataService(sql:string,params:unknown[],method:SqlMethod):Promise<{rows:unknown[]}>{
   const base=process.env.DATA_SERVICE_URL,token=process.env.DATA_SERVICE_TOKEN;
   if(!base||!token||token.length<32)throw new Error('JoshBox data service credentials are missing.');
@@ -10,5 +17,7 @@ export async function queryDataService(sql:string,params:unknown[],method:SqlMet
   if(!response.ok)throw new Error('JoshBox data service did not complete the query.');
   const result=await response.json() as {rows:unknown[][]};
   if(!Array.isArray(result.rows))throw new Error('The data service returned an invalid query result.');
-  return {rows:method==='get'?(result.rows[0]??[]):result.rows};
+  // sqlite-proxy's callback type omits the undefined no-row case, but its
+  // get-result mapper explicitly requires undefined to represent no match.
+  return {rows:shapeDataServiceRows(method,result.rows) as unknown[]};
 }
