@@ -1,6 +1,6 @@
 # JoshBox host decision & Cloudflare preflight — 2026-11-16
 
-**State: READ-ONLY FEASIBILITY; NO MIGRATION APPROVED OR PERFORMED.** Keep Vercel paused and avoid changes to production DNS, R2 subscriptions, cloud spend, Cloudflare Access, D1 data, and GPU resources. This plan is independent from draft PR #20 (Vercel bandwidth fixes).
+**State: READ-ONLY FEASIBILITY; NO MIGRATION APPROVED OR PERFORMED.** User's clarified usage: usually 5–15 second low-resolution (approximately 420p/780p) clips of about 5–10 MB each, infrequent generation, and **72-hour automatic retention is acceptable for new completed videos**. Users download liked clips to their own devices. This does not authorize deleting any pre-existing video library or activating billing/storage services. Keep Vercel paused and avoid changes to production DNS, R2 subscriptions, cloud spend, Cloudflare Access, D1 data, and GPU resources. This plan is independent from draft PR #20 (Vercel bandwidth fixes).
 
 ## Verified implementation / account findings
 
@@ -20,6 +20,19 @@
 **Alternative:** Oracle ARM VM for the Next.js UI/API with a reverse proxy and isolated service/container, Cloudflare DNS/Access/Tunnel, and R2 for durable media. Avoid placing the **only** copy of videos on the VM's block disk. This route has more patching, backup, uptime, capacity and credential work, even if eligible compute is free.
 
 **Not recommended:** running entire 512 MB video upload/download stream through a general-purpose Worker or Oracle API proxy without a range-aware streaming and cost design; making videos public; moving GCP/Vast model weights into R2; enabling new subscriptions before bill impact review.
+
+## Agreed low-usage retention design (2026-11-16)
+
+- **Default: 72 hours, not permanent** for *newly generated videos only*, with a clearly shown “expires in 3 days; download now to keep it” message and a normal Download action. The user is comfortable with 48–72 hours; 72 hours is the safer default. The device download remains theirs, unaffected by cloud expiration.
+- **Use a dedicated private R2 bucket or a clearly isolated `video-outputs/` object prefix** for temporary completed videos, with a Cloudflare R2 **3-day lifecycle expiration** rule applied only there. Do not apply a broad delete rule to source images, model weights, workflows, saved metadata, or unrelated R2 objects.
+- Cloudflare documents that lifecycle deletion usually occurs *within 24 hours after* the expiry timestamp (not exact at 72h). In the app, disable playback/download after the expiry time even if R2 removal is still processing; warn users ahead of time and don't claim precise deletion timing.
+- Job metadata in D1 should mark expired videos unavailable and remove or expire references separately, without deleting job history unnecessarily. Do not expose broken gallery links after expiry.
+- Default **no indefinite cloud copies**. A downloaded video is kept on the user's device. Optional permanent cloud retention can be postponed; avoid complex “Keep” controls unless requested.
+- Existing Vercel Blob videos and any legacy R2 library **must be inventoried and explicitly approved for deletion or migration separately**. The 72-hour plan is not retroactive.
+- **Cost sizing:** at 10 MB per clip, 10 newly generated videos per day × 3 days ≈ 300 MB temporary storage; 50/day ≈ 1.5 GB; 100/day ≈ 3 GB. At 5 MB/clip these totals halve. This does not include input images, metadata or other projects sharing the R2 allowance.
+- Even with infrequent small video files, Workers Free 10ms CPU/request and Auth + Next.js compatibility still need testing; storage size does not prove Workers Free viability.
+
+Cloudflare lifecycle reference: https://developers.cloudflare.com/r2/buckets/object-lifecycles/
 
 ## Cost estimate / key accounting distinction
 
@@ -60,7 +73,7 @@ References:
 
 - Start Workers Free **only if** real Vinext performance stays within the 10 ms per-request CPU cap. Upgrade to $5 Workers Paid **only with explicit approval** if needed. Set Workers usage spending limit and separate account-wide budget alerts; these do not bound R2.
 - For R2, after the user's opt-in, monitor actual **average storage GB-month, object size, Class A/B requests and monthly bill**. No hard R2 spending cap is currently provided by Workers spend limits. App-side new-upload ceiling (e.g., 8 GB total managed objects until approved), retention configuration and account-wide budget alerts provide additional guardrails; this is not a billing guarantee.
-- Keep automatic deletion **OFF** until a user has explicitly approved a retention policy. Offer "Keep permanently" on each media item, verify a dry run and rollback. Separate temporary input files from permanent video outputs.
+- **Approved intent:** retain *future* generated videos for 72 hours and then expire them; don't delete any existing videos yet. Enable a prefix-scoped lifecycle rule only when the new R2 bucket, live preview/expiration UX, backups and destination are checked and the user separately approves activation. Never perform a retroactive deletion as an implicit migration step. Separate temporary input files from permanent workflows and model assets.
 - Use a lightweight gallery and low-resolution posters; never eagerly download full MP4 metadata for every gallery card. Stop polling when tab hidden, resume on visibility change.
 - Treat Cloudflare account shared quotas like Vercel's team quotas. Other H&M apps can consume Workers requests, D1 or R2 allowances and are affected by account-level block settings.
 - Run per-host quota and budget checks before additional ports. A green build is not a release authorization.
