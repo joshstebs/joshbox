@@ -23,7 +23,7 @@ export function estimateLightUse({
   const billedStorageGb=Math.max(0,Math.ceil(averageStoredGbMonth)-R2_FREE_STORAGE_GB_MONTH);
   const billedClassAMillion=Math.max(0,Math.ceil((r2ClassAOps-R2_FREE_CLASS_A)/1_000_000));
   const billedClassBMillion=Math.max(0,Math.ceil((r2ClassBOps-R2_FREE_CLASS_B)/1_000_000));
-  const storageUsd=billedStorageGb*R2_GB_MONTH_USD;
+  const storageUsd=Math.round(billedStorageGb*R2_GB_MONTH_USD*1000)/1000;
   const operationsUsd=billedClassAMillion*R2_CLASS_A_MILLION_USD+billedClassBMillion*R2_CLASS_B_MILLION_USD;
   const workersBaseUsd=workersPlan==='paid'?WORKERS_PAID_BASE_USD:0;
   return {storageUsd,operationsUsd,workersBaseUsd,estimatedMonthlyUsd:Math.round((storageUsd+operationsUsd+workersBaseUsd)*1000)/1000,
