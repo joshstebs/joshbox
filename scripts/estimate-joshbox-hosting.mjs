@@ -7,6 +7,24 @@ export const R2_CLASS_A_MILLION_USD=4.50;
 export const R2_CLASS_B_MILLION_USD=0.36;
 export const WORKERS_PAID_BASE_USD=5;
 
+/**
+ * Steady-state estimate for short-lived completed videos only.
+ * The expiry scanner may retain expired objects up to ~24 h longer; the
+ * result includes a conservative 1-day deletion buffer.
+ */
+export function estimateTemporaryVideos({videosPerDay,mbPerVideo=10,retentionHours=72}){
+  for(const [k,v] of Object.entries({videosPerDay,mbPerVideo,retentionHours})){
+    if(!Number.isFinite(v)||v<0)throw new Error(k+' must be non-negative');
+  }
+  if(!Number.isSafeInteger(videosPerDay)||retentionHours<24||retentionHours>168)throw new Error('Use whole videos/day and a 1–7 day retention period');
+  const liveVideos=videosPerDay*retentionHours/24;
+  const gbAtExpiry=liveVideos*mbPerVideo/1000;
+  const gbWithCleanupBuffer=(liveVideos+videosPerDay)*mbPerVideo/1000;
+  return {liveVideos,gbAtExpiry,gbWithCleanupBuffer,storageFreeTierGb:10,
+    fitsR2FreeStorage:gbWithCleanupBuffer<=10,
+    caveat:'Assumes uniform daily production, decimal MB/GB; excludes non-video objects and other account storage.'};
+}
+
 /** Average GB stored for the entire month, not monthly download GB. */
 export function estimateLightUse({
   averageStoredGbMonth,
