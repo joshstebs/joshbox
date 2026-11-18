@@ -52,3 +52,6 @@ next-env.d.ts
 *.tsbuildinfo
 __pycache__/
 *.pyc
+
+# Local Cloudflare Worker secrets.
+.dev.vars*

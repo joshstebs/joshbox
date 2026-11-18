@@ -108,7 +108,7 @@ cd ~/joshbox
 bash scripts/gcp_tunnel_service.sh
 ```
 
-The script prompts for the **`joshbox-gcp-l4` Tunnel token**, hidden as you type. Retrieve it from Cloudflare Zero Trust → Networks → Tunnels → `joshbox-gcp-l4` → Install connector. It stores the token in root-only `/etc/joshbox-gcp-tunnel.env` and starts `joshbox-gcp-tunnel.service`. Do **not** paste the token in chat, GitHub, or logs.
+The script prompts for the **`joshbox-gcp-l4` Tunnel token**, hidden as you type. Retrieve it from Cloudflare Zero Trust → Networks → Tunnels → `joshbox-gcp-l4` → Install connector. It stores the token in root-only `/etc/joshbox-gcp-tunnel.token` and starts `joshbox-gcp-tunnel.service`. Do **not** paste the token in chat, GitHub, or logs.
 
 Verify `https://gcp-gpu.syllabiq.ca/healthz` responds after the connector is up. Then verify `/api/capabilities` using the protected bearer token; a public `/healthz` response alone does not mean the GPU and workflows are ready.
 

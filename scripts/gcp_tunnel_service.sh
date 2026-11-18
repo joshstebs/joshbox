@@ -14,10 +14,16 @@ BIN="$(command -v cloudflared || true)"
 [[ -x "$(command -v sudo)" ]] || { echo "sudo is required" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "Python 3 is required" >&2; exit 2; }
 command -v curl >/dev/null || { echo "curl is required" >&2; exit 2; }
-if ! "$BIN" tunnel run --help | grep -- '--token-file' >/dev/null; then
-  echo "cloudflared must support --token-file (2025.4.0 or newer)." >&2
-  exit 2
-fi
+# Avoid a pipeline here: with `pipefail`, a SIGPIPE from an early-exiting grep
+# would make a capable cloudflared look unsupported.
+help_text="$("$BIN" tunnel run --help 2>&1 || true)"
+case "$help_text" in
+  *--token-file*) ;;
+  *)
+    echo "cloudflared must support --token-file (2025.4.0 or newer)." >&2
+    exit 2
+    ;;
+esac
 # Confirm the supervised wrapper and ComfyUI use only loopback.
 if ! systemctl is-active --quiet joshbox-gcp-wrapper.service ||
    ! bash "$ROOT/scripts/gcp_listener_check.sh" ready ||
@@ -105,8 +111,18 @@ sudo systemctl daemon-reload
 sudo systemctl enable joshbox-gcp-tunnel.service >/dev/null
 # Re-apply the token to an already-running service. enable --now alone
 # does not restart a service and can leave the previous token active.
-sudo systemctl restart joshbox-gcp-tunnel.service
-sleep 3
+sudo systemctl restart joshbox-gcp-tunnel.service || {
+  echo "Dedicated tunnel did not restart. Inspect: sudo journalctl -u joshbox-gcp-tunnel -n 30" >&2
+  exit 1
+}
+# Restart=always means a crash-looping connector reports "activating
+# (auto-restart)", so a fixed sleep is a coin flip. Poll instead.
+for _ in {1..15}; do
+  if sudo systemctl is-active --quiet joshbox-gcp-tunnel.service; then
+    break
+  fi
+  sleep 2
+done
 if ! sudo systemctl is-active --quiet joshbox-gcp-tunnel.service; then
   echo "Dedicated tunnel did not stay active. Inspect: sudo journalctl -u joshbox-gcp-tunnel -n 30" >&2
   exit 1

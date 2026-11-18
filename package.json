@@ -19,7 +19,9 @@
     "gpu:down": "node scripts/gpu-session.mjs down",
     "gpu:status": "node scripts/gpu-session.mjs status",
     "gpu:snapshot": "node scripts/gpu-session.mjs snapshot",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "build:cloudflare": "vite build --config vite.cloudflare.config.ts",
+    "dev:cloudflare": "wrangler dev --config dist/server/wrangler.json"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",
