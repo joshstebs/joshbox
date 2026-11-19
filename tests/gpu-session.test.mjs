@@ -60,7 +60,7 @@ case "$*" in
 esac
 `, { mode: 0o700 });
     const result = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/gpu-session.mjs', import.meta.url)), 'up'], {
-      env: { ...process.env, PATH: dir + ':' + process.env.PATH, GCP_MAX_RUNTIME_MINUTES: '90' },
+      env: { ...process.env, PATH: dir + ':' + process.env.PATH, GCP_MAX_RUNTIME_MINUTES: '90', GCP_INSTANCE_PROJECT: 'test', GCP_INSTANCE_ZONE: 'us-central1-a', GCP_INSTANCE_NAME: 'test-vm' },
       encoding: 'utf8',
     });
     assert.equal(result.status, 1);
@@ -84,13 +84,51 @@ case "$*" in
 esac
 `, { mode: 0o700 });
     const result = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/gpu-session.mjs', import.meta.url)), 'up'], {
-      env: { ...process.env, PATH: dir + ':' + process.env.PATH, GCP_MAX_RUNTIME_MINUTES: '90',
+      env: { ...process.env, PATH: dir + ':' + process.env.PATH, GCP_MAX_RUNTIME_MINUTES: '90', GCP_INSTANCE_PROJECT: 'test', GCP_INSTANCE_ZONE: 'us-central1-a', GCP_INSTANCE_NAME: 'test-vm',
         GCP_NAT_ROUTER: 'router', GCP_NAT_NAME: 'session', GCP_NAT_SUBNET: 'subnet' },
       encoding: 'utf8',
     });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Existing NAT does not match the dedicated VM-subnet profile/);
     assert.doesNotMatch(result.stdout + result.stderr, /unexpected-gcloud-call|starting|creating NAT/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('preflight and startup refuse to guess the live GPU target', () => {
+  const env = {...process.env};
+  for (const name of ['GCP_INSTANCE_PROJECT', 'GCP_INSTANCE_ZONE', 'GCP_INSTANCE_NAME']) delete env[name];
+  const script = fileURLToPath(new URL('../scripts/gpu-session.mjs', import.meta.url));
+  for (const command of ['preflight', 'up']) {
+    const result = spawnSync(process.execPath, [script, command], {env, encoding: 'utf8'});
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Set the verified GPU target/);
+    assert.match(result.stderr, /GCP_INSTANCE_PROJECT, GCP_INSTANCE_ZONE, GCP_INSTANCE_NAME/);
+  }
+});
+
+test('preflight verifies a stopped instance, STOP cap and NAT scope using read-only calls', { skip: process.platform === 'win32' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'joshbox-gcloud-'));
+  try {
+    writeFileSync(join(dir, 'gcloud'), `#!/bin/sh
+case "$*" in
+  *scheduling.instanceTerminationAction*) printf 'STOP\\t3600\\t0\\n' ;;
+  *'--format=value(status)'*) printf 'TERMINATED\\n' ;;
+  *'routers describe'*) printf '%s' '{"network":"network","nats":[]}' ;;
+  *'--format=json(networkInterfaces)'*) printf '%s' '{"networkInterfaces":[{"network":"network","subnetwork":"region/subnet"}]}' ;;
+  *) echo unexpected-gcloud-call >&2; exit 99 ;;
+esac
+`, { mode: 0o700 });
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/gpu-session.mjs', import.meta.url)), 'preflight'], {
+      env: { ...process.env, PATH: dir + ':' + process.env.PATH, GCP_MAX_RUNTIME_MINUTES: '90',
+        GCP_INSTANCE_PROJECT: 'test', GCP_INSTANCE_ZONE: 'us-central1-a', GCP_INSTANCE_NAME: 'test-vm',
+        GCP_NAT_ROUTER: 'router', GCP_NAT_NAME: 'session', GCP_NAT_SUBNET: 'subnet' },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Preflight passed.*STOP cap 60 min; scoped NAT absent/);
+    assert.doesNotMatch(result.stdout + result.stderr, /unexpected-gcloud-call/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

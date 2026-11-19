@@ -201,9 +201,13 @@ function startInstance(status) {
   }
 }
 
-function up() {
-  const status = instanceStatus();
-  if (status === 'MISSING') throw new Error(`Instance ${config.instance} does not exist.`);
+function requireSessionTarget() {
+  const variables = ['GCP_INSTANCE_PROJECT', 'GCP_INSTANCE_ZONE', 'GCP_INSTANCE_NAME'];
+  const missing = variables.filter(name => !process.env[name]?.trim());
+  if (missing.length) throw new Error('Set the verified GPU target before checking or starting a session: ' + missing.join(', '));
+}
+
+function verifyRuntimeCap() {
   // Starting from here bypasses the Studio's Start gate, so the independent
   // spend safeguard has to be enforced here: Compute Engine's recurring STOP
   // policy is the only cap that still fires when the app is not polling.
@@ -218,6 +222,23 @@ function up() {
         '--max-run-duration=<approved-duration> --instance-termination-action=STOP',
     );
   }
+  return {cap, maxMinutes};
+}
+
+function preflight() {
+  requireSessionTarget();
+  const status = instanceStatus();
+  if (status !== 'TERMINATED') throw new Error(`Expected a stopped GPU for preflight; saw ${status}.`);
+  const {cap} = verifyRuntimeCap();
+  const nat = sessionNat();
+  console.log(`Preflight passed for ${config.project}/${config.zone}/${config.instance}: STOP cap ${cap.minutes} min; scoped NAT ${nat ? 'present' : 'absent'}.`);
+}
+
+function up() {
+  requireSessionTarget();
+  const status = instanceStatus();
+  if (status === 'MISSING') throw new Error(`Instance ${config.instance} does not exist.`);
+  const {cap, maxMinutes} = verifyRuntimeCap();
   console.log(`runtime cap: ${cap.minutes} min, Compute Engine STOP`);
   if (status === 'TERMINATED' || status === 'RUNNING') sessionNat();
   // Start first: if the zone is out of capacity, no NAT is created and left
@@ -298,12 +319,13 @@ function report() {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const command = process.argv[2];
   try {
-    if (command === 'up') up();
+    if (command === 'preflight') preflight();
+    else if (command === 'up') up();
     else if (command === 'down') down();
     else if (command === 'status') status();
     else if (command === 'snapshot') snapshot();
     else {
-      console.error('Usage: node scripts/gpu-session.mjs up|down|status|snapshot');
+      console.error('Usage: node scripts/gpu-session.mjs preflight|up|down|status|snapshot');
       process.exitCode = 64;
     }
   } catch (error) {

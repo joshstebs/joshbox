@@ -113,7 +113,10 @@ Google Cloud CLI for the session for now.
    as `GCP_NAT_ROUTER`, `GCP_NAT_NAME`, and `GCP_NAT_SUBNET` in the
    operator's local environment. The VM must be private and use a verified
    dedicated subnet profile for managed egress.
-3. Use `pnpm gpu:up` for a session. It validates the profile before starting,
+3. Set `GCP_INSTANCE_PROJECT`, `GCP_INSTANCE_ZONE`, and `GCP_INSTANCE_NAME`
+   to the verified VM. Run `pnpm gpu:preflight` while it is stopped to check the
+   shutdown policy and NAT scope without starting compute or creating NAT.
+   Use `pnpm gpu:up` for an approved session. It validates the profile before starting,
    requires an active shutdown deadline after boot, and creates only the scoped
    session NAT. Wait for the existing tunnel to register and the wrapper
    capabilities to return ready. No recurring token entry is required.

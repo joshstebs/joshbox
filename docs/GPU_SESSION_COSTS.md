@@ -16,17 +16,19 @@ runs**, not while it is stopped. That is the saving this script captures.
 ## Usage
 
 ```bash
-pnpm gpu:up        # requires the STOP cap, creates NAT if missing, starts the VM
+pnpm gpu:preflight # read-only checks for an explicitly selected stopped VM
+pnpm gpu:up        # verifies the STOP cap, starts the VM, creates scoped NAT if needed
 pnpm gpu:down      # stops the VM, waits for TERMINATED, deletes only the NAT
 pnpm gpu:status    # shows state and the current idle cost
 pnpm gpu:snapshot  # one-off disk snapshot (billed; delete it yourself later)
 ```
 
-Defaults match the current deployment; override with environment variables:
+Preflight and startup require the verified project, zone, and VM name.
+The NAT checks also require the verified router, NAT name, and subnet.
 
 ```text
 GCP_INSTANCE_PROJECT  GCP_INSTANCE_ZONE  GCP_INSTANCE_NAME
-GCP_NAT_ROUTER        GCP_NAT_NAME       GCP_NAT_NETWORK
+GCP_NAT_ROUTER        GCP_NAT_NAME       GCP_NAT_SUBNET
 GCP_DISK_GB           GCP_DISK_USD_PER_GB_MONTH
 ```
 
