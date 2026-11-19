@@ -1,3 +1,5 @@
+import {checkPrivateMediaWritable} from '@/lib/storage';
+import {MediaBudgetUnavailable} from '@/lib/media-budget.mts';
 import {z} from 'zod';
 import {and,eq} from 'drizzle-orm';
 import {getDb} from '@/db';
@@ -44,6 +46,7 @@ export async function POST(request:Request){try{
   if(decision==='conflict-other')throw conflict('This request ID belongs to another job.',diagnostics);
   // Never re-submit a known request ID: the GPU could already be rendering it.
   if(decision==='resume'&&prior)return Response.json({id:prior.id,status:prior.status,message:'Existing generation resumed; no second submission.'},{status:202,headers:{'Cache-Control':'no-store'}});
+  await checkPrivateMediaWritable();
   const attempt={prompt:input.prompt,negative:input.negative,mode:input.mode,aspect:input.width>input.height?'landscape':input.width<input.height?'portrait':'square',seed:input.seed,duration:null,parentJobId:input.extend_job_id??null,remoteId,status:'submitting',message:null,updatedAt:Date.now()};
   try{
     // A failed or expired attempt from another provider is reclaimed for this
@@ -70,4 +73,4 @@ export async function POST(request:Request){try{
     await db.update(jobs).set({status:rejected?'failed':'uncertain',message,updatedAt:Date.now()}).where(scope);
     throw e;
   }
-}catch(e){return fail(e);}}
+}catch(e){return fail(e instanceof MediaBudgetUnavailable?new ApiError(e.message,503):e);}}

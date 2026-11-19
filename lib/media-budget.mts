@@ -33,15 +33,32 @@ export async function reserveMediaOperation(
     throw new RangeError('A media write must declare its positive byte length.');
   }
 
+  await requirePermit(db, RESERVE, [
+    bytes,
+    operation.kind === 'put' ? 1 : 0,
+    operation.kind === 'read' ? operation.count ?? 1 : 0,
+    operation.kind === 'put' ? operation.key : null,
+  ]);
+}
+
+export async function assertMediaWriteCapacity(db: Pick<D1Database, 'prepare'>): Promise<void> {
+  await requirePermit(db, `
+    SELECT id FROM joshbox_media_budget
+    WHERE id = 1 AND enabled = 1
+      AND reserved_bytes < max_bytes AND reserved_puts < max_puts
+      AND CASE WHEN reserved_day = date('now')
+          THEN reserved_daily_ops + 2 ELSE 2 END <= max_daily_ops
+  `, []);
+}
+
+async function requirePermit(
+  db: Pick<D1Database, 'prepare'>,
+  sql: string,
+  parameters: (number | string | null)[],
+): Promise<void> {
   try {
-    const permit = await db.prepare(RESERVE)
-      .bind(
-        bytes,
-        operation.kind === 'put' ? 1 : 0,
-        operation.kind === 'read' ? operation.count ?? 1 : 0,
-        operation.kind === 'put' ? operation.key : null,
-      )
-      .first<{ id: number }>();
+    const stmt = db.prepare(sql);
+    const permit = await (parameters.length ? stmt.bind(...parameters) : stmt).first<{ id: number }>();
     if (permit?.id === 1) return;
   } catch {
     // Do not forward SQL details or proceed when the reservation is uncertain.

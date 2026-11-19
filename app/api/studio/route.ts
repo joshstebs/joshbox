@@ -1,3 +1,4 @@
+import {privateMediaBackend} from '@/lib/storage';
 import { desc,eq } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { characters,jobs } from '@/db/schema';
@@ -25,5 +26,5 @@ export async function GET(){try{
   const fast=model?profiles[model]?.fast?.ready===true:false;
   const h3=profiles.minimax_h3?.quality?.h3===true||profiles.minimax_h3?.fast?.h3===true;
   const video={ready:model!==null,model,duration:false,aspect:true,fast,quality,h3};
-  return Response.json({characters:people.map(person=>({id:person.id,name:person.name,description:person.description,createdAt:person.createdAt})),jobs:recent.map(visibleJob),connection:{configured:connected,imageReady:false,videoReady:connected&&video.ready,video}},{headers:{'Cache-Control':'no-store'}});
+  return Response.json({characters:people.map(person=>({id:person.id,name:person.name,description:person.description,createdAt:person.createdAt})),jobs:recent.map(visibleJob),mediaBackend:privateMediaBackend(),connection:{configured:connected,imageReady:false,videoReady:connected&&video.ready,video}},{headers:{'Cache-Control':'no-store'}});
 }catch(e){return fail(e);}}

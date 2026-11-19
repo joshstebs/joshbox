@@ -1,4 +1,4 @@
-import {storePrivate} from '@/lib/storage';
+import {storePrivate,privateMediaBackend} from '@/lib/storage';
 import {MediaBudgetUnavailable} from '@/lib/media-budget.mts';
 import {and,eq,or,lt} from 'drizzle-orm';
 import {getDb} from '@/db';
@@ -36,7 +36,7 @@ export async function GET(_request:Request,{params}:{params:Promise<{id:string}>
     const claim=await db.update(jobs).set({status:'archiving',updatedAt:Date.now()}).where(and(scope,or(eq(jobs.status,'submitting'),eq(jobs.status,'queued'),eq(jobs.status,'running'),eq(jobs.status,'uncertain'),and(eq(jobs.status,'archiving'),lt(jobs.updatedAt,Date.now()-180000))))).returning().get();
     if(!claim)return Response.json({...visibleJob(job),status:'archiving'});
     try{const media=[];for(const m of (remote.media??[]).slice(0,8)){if(m.kind!=='video'||!Number.isInteger(m.index)||m.index<0||m.index>7||!m.filename.endsWith('.mp4'))continue;const response=await videoProxy('api/media/'+id+'/'+m.index+'?'+new URLSearchParams({owner_id:userId}),{},true,provider);const length=Number(response.headers.get('content-length'));if(!response.body||!Number.isInteger(length)||length<12||length>512*1024**2)throw new ApiError('Video archive size is unsupported.',502);const key=userId+'/outputs/'+id+'/'+m.index+'.mp4';await storePrivate(key,response.body,'video/mp4',length,true);
-        media.push({...m,key});}if(!media.length)throw new Error('Missing video');job={...job,status:'complete',media:JSON.stringify(media),message:null};await db.update(jobs).set({status:'complete',media:job.media,message:null,updatedAt:Date.now()}).where(scope);}
+        media.push({...m,key,storage:privateMediaBackend()});}if(!media.length)throw new Error('Missing video');job={...job,status:'complete',media:JSON.stringify(media),message:null};await db.update(jobs).set({status:'complete',media:job.media,message:null,updatedAt:Date.now()}).where(scope);}
     catch(error){if(error instanceof MediaBudgetUnavailable){
       const message='The video is on the GPU, but the private media budget is closed. Archiving has stopped.';
       await db.update(jobs).set({status:'failed',message,updatedAt:Date.now()}).where(scope);

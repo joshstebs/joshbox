@@ -70,8 +70,10 @@ controls and account headroom have been verified.
   do not cap R2 or D1. Verify each product separately.
 - Reconcile the actual GCP VM, router and subnet against the launcher before
   a live test. The console showed a stopped `joshbox-gcp-central1` in
-  `us-central1-a` with a six-hour STOP cap. The current launcher defaults to
-  Toronto and expects a maximum of 90 minutes unless configured otherwise.
+  `us-central1-a` with a six-hour STOP cap. The VM has no public IP and uses the default VPC and subnet. The current
+  launcher defaults to Toronto and expects a maximum of 90 minutes unless
+  configured otherwise. Verify whether the Central US subnet and egress can
+  be dedicated to JoshBox before using the session NAT commands.
   Verify the intended VM and a short recurring STOP cap before booting.
 
 ### Metered media integration
@@ -88,7 +90,9 @@ binding, public hostname, or write credentials that bypass these controls.
 
 The R2 adapter caps each output at 96 MiB and three lifetime write attempts
 per object key. A ranged request reserves two reads. The ledger includes both
-D1 row writes for a save attempt in its daily allowance. It does not read Vercel Blob. Existing saves remain on
+D1 row writes for a save attempt in its daily allowance. It does not read Vercel Blob. Gallery entries saved on the other backend are
+labelled and do not cause storage requests. New renders are rejected before
+GPU submission when the media ledger is closed. Existing saves remain on
 Vercel until the legacy playback plan is verified. Keep the production route
 on Vercel while that work and integration testing are pending. A pre-existing
 R2 bucket with data needs a verified opening balance before use.

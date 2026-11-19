@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
-import {MediaBudgetUnavailable, reserveMediaOperation} from '../lib/media-budget.mts';
+import {MediaBudgetUnavailable, assertMediaWriteCapacity, reserveMediaOperation} from '../lib/media-budget.mts';
 
 function ledger(t) {
   const sqlite = new DatabaseSync(':memory:');
@@ -11,6 +11,7 @@ function ledger(t) {
   const db = {
     prepare(sql) {
       return {
+        async first() { return sqlite.prepare(sql).get() ?? null; },
         bind(bytes, puts, reads, key) {
           return {
             async first() {
@@ -79,4 +80,16 @@ test('both underlying reads for a range must fit the budget', async t => {
   await reserveMediaOperation(db, {kind: 'read'});
   await assert.rejects(reserveMediaOperation(db, {kind: 'read', count: 2}), MediaBudgetUnavailable);
   await reserveMediaOperation(db, {kind: 'read'});
+});
+
+test('a closed save budget blocks new submissions without reserving capacity', async t => {
+  const {sqlite, db} = ledger(t);
+  await assert.rejects(assertMediaWriteCapacity(db), MediaBudgetUnavailable);
+  sqlite.exec('UPDATE joshbox_media_budget SET enabled=1, max_bytes=5, max_puts=1, max_daily_ops=2');
+  await assertMediaWriteCapacity(db);
+  const read = sqlite.prepare('SELECT reserved_puts FROM joshbox_media_budget');
+  assert.equal(read.get().reserved_puts, 0);
+  await reserveMediaOperation(db, {kind: 'put', bytes: 5, key: 'owner/outputs/one'});
+  await assert.rejects(assertMediaWriteCapacity(db), MediaBudgetUnavailable);
+  assert.equal(read.get().reserved_puts, 1);
 });

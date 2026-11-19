@@ -1,5 +1,5 @@
 import {AsyncLocalStorage} from 'node:async_hooks';
-import {MediaBudgetUnavailable} from './media-budget.mts';
+import {assertMediaWriteCapacity, MediaBudgetUnavailable} from './media-budget.mts';
 import * as legacy from './storage-vercel';
 import {readMeteredMedia, writeMeteredMedia, type MediaBindings} from './storage-r2.mts';
 
@@ -9,6 +9,21 @@ export function withMeteredMedia<T>(bindings: MediaBindings, run: () => T): T {
   return media.run(bindings, run);
 }
 
+function mediaBindings() {
+  const metered = media.getStore();
+  if (!metered && process.env.JOSHBOX_RUNTIME_MODE === 'metered') throw new MediaBudgetUnavailable();
+  return metered;
+}
+
+export function privateMediaBackend() {
+  return mediaBindings() ? 'r2' : 'blob';
+}
+
+export async function checkPrivateMediaWritable() {
+  const metered = mediaBindings();
+  if (metered) await assertMediaWriteCapacity(metered.budget);
+}
+
 export async function storePrivate(
   key: string,
   body: ArrayBuffer | ReadableStream<Uint8Array>,
@@ -16,14 +31,13 @@ export async function storePrivate(
   expectedBytes?: number,
   verifyLegacySize = false,
 ) {
-  const metered = media.getStore();
+  const metered = mediaBindings();
   if (metered) {
     const size = expectedBytes ?? (body instanceof ArrayBuffer ? body.byteLength : NaN);
     await writeMeteredMedia(metered, key, body, contentType, size);
     return;
   }
 
-  if (process.env.JOSHBOX_RUNTIME_MODE === 'metered') throw new MediaBudgetUnavailable();
   const result = await legacy.storePrivate(key, body, contentType);
   if (!verifyLegacySize || expectedBytes === undefined) return;
   const size = await legacy.privateObjectSize(result.url);
@@ -34,8 +48,7 @@ export async function storePrivate(
 }
 
 export function readPrivate(key: string, range: string | null) {
-  const metered = media.getStore();
+  const metered = mediaBindings();
   if (metered) return readMeteredMedia(metered, key, range);
-  if (process.env.JOSHBOX_RUNTIME_MODE === 'metered') throw new MediaBudgetUnavailable();
   return legacy.readPrivate(key, range);
 }

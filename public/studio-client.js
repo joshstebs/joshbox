@@ -201,9 +201,20 @@ async function generate(event){
 async function extendCurrent(){if(!state.current||state.busy)return;const previous=state.current;$('extend').disabled=true;notice('Preparing the last frame…');try{const frame=await extractLastFrame('/api/media/'+previous.job.id+'/'+previous.index);setImage(frame,previous);$('positivePrompt').value='';updateSuggestions();notice('Last frame selected. Write the next action to generate a new clip.');$('positivePrompt').scrollIntoView({behavior:'smooth',block:'center'});$('positivePrompt').focus({preventScroll:true});}catch(e){notice(e.message,true);}finally{$('extend').disabled=false;}}
 async function applyImage(job,index){const response=await fetch('/api/media/'+job.id+'/'+index);if(!response.ok)throw new Error('Saved image could not be loaded.');const blob=await response.blob();setImage(new File([blob],'gallery-image',{type:blob.type}));$('imagePicker').close();$('positivePrompt').scrollIntoView({behavior:'smooth',block:'center'});}
 async function refreshGallery(resume=true){try{const result=await api('/api/studio');state.jobs=result.jobs;const outputs=result.jobs.filter(j=>j.status==='complete').flatMap(job=>job.media.map((media,index)=>({job,media,index})));$('gallery').replaceChildren();$('pickerImages').replaceChildren();let imageCount=0;
+  const isAvailable=media=>!result.mediaBackend||(media.storage??'blob')===result.mediaBackend;
   for(const {job,media,index} of outputs){
     const item=document.createElement('article');
     item.className='gallery-item';
+    if(!isAvailable(media)){
+      const prompt=document.createElement('p');
+      prompt.textContent=job.prompt;
+      const location=document.createElement('p');
+      location.className='hint';
+      location.textContent='Saved in the previous Studio storage.';
+      item.append(prompt,location);
+      $('gallery').append(item);
+      continue;
+    }
     const url=savedMediaUrl(job,index);
     let preview;
     if(media.kind==='video'){
@@ -235,7 +246,7 @@ async function refreshGallery(resume=true){try{const result=await api('/api/stud
     if(provider!==state.provider){state.provider=provider;$('provider').value=provider;void checkConnection();}
     state.requestId=pending.id;state.busy=true;applyCapabilities();void monitor(pending.id);
   }
-  const latest=outputs.find(x=>x.media.kind==='video');if(latest&&!state.current)mountVideo(latest.job,latest.index);
+  const latest=outputs.find(x=>x.media.kind==='video'&&isAvailable(x.media));if(latest&&!state.current)mountVideo(latest.job,latest.index);
 }catch(e){notice(e.message,true);}}
 
 function updateDuration(){$('durationReadout').textContent='~'+(Number($('frames').value)/Number($('fps').value)).toFixed(1)+' seconds · '+$('frames').value+' frames at '+$('fps').value+' FPS';}
