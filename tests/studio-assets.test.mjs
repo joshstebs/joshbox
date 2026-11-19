@@ -26,3 +26,16 @@ test('the render monitor exposes a non-destructive release control', () => {
   assert.ok(html.includes('id="abandon"'));
   assert.ok(html.includes('Stop monitoring'));
 });
+
+test('saved videos wait for a play action before receiving a media URL', () => {
+  const client = readFileSync(file('public/studio-client.js'), 'utf8');
+  assert.match(html, /<video id="videoPlayer"[^>]*preload="none"[^>]*>/);
+  assert.doesNotMatch(html, /<video id="videoPlayer"[^>]*\b(?:src|loop)=/);
+
+  const mount = client.slice(client.indexOf('function mountVideo('), client.indexOf("$('playVideo').onclick"));
+  assert.match(mount, /removeAttribute\('src'\)/);
+  assert.doesNotMatch(mount, /\.src\s*=/);
+  assert.match(client, /\$\('playVideo'\)\.onclick=\(\)=>\{[\s\S]*?playSavedVideo\(player,savedMediaUrl\(job,index\)\)/);
+  assert.match(client, /play\.onclick=\(\)=>\{[\s\S]*?createElement\('video'\)[\s\S]*?playSavedVideo\(player,url\)/);
+  assert.doesNotMatch(client, /\.preload\s*=\s*['"]metadata/);
+});

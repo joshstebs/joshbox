@@ -2,9 +2,10 @@
 
 JoshBox Studio builds as a Cloudflare Worker using the pinned Vinext and Vite
 dependencies. ComfyUI and the FastAPI wrapper stay on the existing GPU VM.
-Keep the existing Access owner policy, D1 data service, and private Blob store
-for the first cutover so existing jobs, characters, and media remain readable.
-Move media to private R2 separately after verifying playback and retention.
+Keep the existing Access owner policy and preserve job and gallery ownership.
+Start staging with auth only. Leave the production D1, Blob and GPU credentials
+out of that initial deployment. Treat production traffic and media migration as
+separate release steps, gated on the usage checks below.
 
 ## Verify the Worker before routing traffic
 
@@ -14,25 +15,46 @@ Move media to private R2 separately after verifying playback and retention.
    workers.dev are disabled. For a staged test, create an owner-only Access
    application for a staging hostname before adding the Worker custom domain.
    Use that application's audience and the staging URL for the staged Worker.
-3. Provision these server-side values from their existing protected sources.
-   Keep the existing owner ID for gallery and job ownership. Never publish
-   credentials in config, CLI output, or Git.
+3. Provision the Access settings first. Keep the existing owner ID for gallery
+   and job ownership. Bind data, media and GPU credentials only to the
+   environment approved for each integration check. Never publish credentials
+   in config, CLI output, or Git.
 
 | Purpose | Runtime settings |
 | --- | --- |
 | Access | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `JOSHBOX_OWNER_EMAIL`, `JOSHBOX_OWNER_ID`, `JOSHBOX_PUBLIC_URL` |
 | D1 service | `DATA_SERVICE_URL`, `DATA_SERVICE_TOKEN` |
-| Legacy and new media during initial cutover | `BLOB_READ_WRITE_TOKEN` |
+| Legacy Vercel media only, if enabled for an explicit compatibility check | `BLOB_READ_WRITE_TOKEN` |
 | GCP render connection | `VIDEO_PROXY_GCP_URL=https://gcp-gpu.syllabiq.ca` and the exact existing wrapper bearer as `VIDEO_PROXY_GCP_TOKEN` |
 | Optional Vast or legacy provider | Existing provider-specific URL and token pairs |
 
-4. Verify signed-in and signed-out behavior, existing gallery and a ranged video
-   request on Android. Verify the GCP provider through the Worker with a short
-   render and download during an authorized session.
-5. After these pass, point `joshbox.syllabiq.ca` to the Worker and switch to the
+4. Verify signed-in and signed-out behavior. Complete the usage checks below
+   before testing a short GCP render and one ranged playback on Android.
+5. After those checks pass, point `joshbox.syllabiq.ca` to the Worker and switch to the
    existing production Access audience and canonical URL. Save the existing
    Vercel CNAME and Access configuration for rollback. Keep the GPU hostname as
    its own tunnel route.
+
+## Verify storage and request usage before cutover
+
+- Verify the gallery loads without video requests. Playback and download should
+  request only the chosen video. New renders must save to a private store with
+  an enforced app-level byte budget, a per-output limit, a bounded archive
+  retry policy, and measured storage usage. Size the budget after checking
+  account-wide headroom and preserve existing user files.
+- For a Cloudflare migration, start with an isolated Standard R2 test bucket
+  and one disposable sample once those limits are implemented. Verify the
+  write and read counts and ranged playback. Keep legacy Vercel media access
+  optional. Do not bulk copy or automatically delete existing gallery items.
+- Compare Worker requests, D1 rows read and written, and R2 bytes and operation
+  counts before and after an idle gallery and the one-sample test. Confirm the
+  signed-out path cannot reach storage. Account-level Workers spending limits
+  do not cap R2 or D1. Verify each product separately.
+- Reconcile the actual GCP VM, router and subnet against the launcher before
+  a live test. The console showed a stopped `joshbox-gcp-central1` in
+  `us-central1-a` with a six-hour STOP cap. The current launcher defaults to
+  Toronto and expects a maximum of 90 minutes unless configured otherwise.
+  Verify the intended VM and a short recurring STOP cap before booting.
 
 ## Repeat GPU sessions
 
