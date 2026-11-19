@@ -15,7 +15,7 @@ trap cleanup EXIT
 
 ready=0
 for _ in {1..30}; do
-  if curl --max-time 2 --fail --silent "$base/studio.html" >"$body"; then
+  if curl --max-time 2 --fail --silent --location --max-redirs 3 "$base/studio.html" >"$body"; then
     ready=1
     break
   fi
