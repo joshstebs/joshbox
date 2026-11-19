@@ -1,0 +1,43 @@
+name: JoshBox Cloudflare build and local staging smoke
+on:
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'build/**'
+      - 'components/**'
+      - 'db/**'
+      - 'lib/**'
+      - 'public/**'
+      - 'scripts/check-cloudflare-local.sh'
+      - 'tests/**'
+      - 'vite.cloudflare.config.ts'
+      - 'wrangler.jsonc'
+      - 'cloudflare-env.d.ts'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'tsconfig.json'
+      - '.github/workflows/joshbox-cloudflare.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm exec tsc --noEmit
+      - run: pnpm run build:cloudflare
+      - run: pnpm exec wrangler deploy --dry-run --config dist/server/wrangler.json
+      - run: bash scripts/check-cloudflare-local.sh

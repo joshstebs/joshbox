@@ -9,6 +9,12 @@ separate release steps, gated on the usage checks below.
 
 ## Verify the Worker before routing traffic
 
+The checked-in Worker entry point is for auth-only staging. It rejects API
+calls before forwarding them to Vinext, even if live secrets are attached.
+The signed-in page and static Studio assets can be tested independently of any
+D1, Blob, R2, or GPU runtime traffic. The PR workflow builds, dry-runs, and
+smoke-tests the packaged Worker locally without Cloudflare credentials.
+
 1. Install with `pnpm install --frozen-lockfile`, then run `pnpm run build:cloudflare`
    and `pnpm run dev:cloudflare`. Unsigned calls to private APIs must return 401.
 2. Use the generated `dist/server/wrangler.json` for deployment. Preview URLs and
