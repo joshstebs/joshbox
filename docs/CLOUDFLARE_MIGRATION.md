@@ -9,11 +9,13 @@ separate release steps, gated on the usage checks below.
 
 ## Verify the Worker before routing traffic
 
-The checked-in Worker entry point is for auth-only staging. It rejects API
-calls before forwarding them to Vinext, even if live secrets are attached.
+The default Worker entry point runs in auth-only mode. It rejects API calls
+before forwarding them to Vinext, even if live secrets are attached. A separate
+metered integration needs explicit opt-in and both private bindings.
 The signed-in page and static Studio assets can be tested independently of any
 D1, Blob, R2, or GPU runtime traffic. The PR workflow builds, dry-runs, and
-smoke-tests the packaged Worker locally without Cloudflare credentials.
+smoke-tests the packaged Worker and metered media bindings locally without
+Cloudflare credentials.
 
 1. Install with `pnpm install --frozen-lockfile`, then run `pnpm run build:cloudflare`
    and `pnpm run dev:cloudflare`. Unsigned calls to private APIs must return 401.
@@ -30,7 +32,7 @@ smoke-tests the packaged Worker locally without Cloudflare credentials.
 | --- | --- |
 | Access | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `JOSHBOX_OWNER_EMAIL`, `JOSHBOX_OWNER_ID`, `JOSHBOX_PUBLIC_URL` |
 | D1 service | `DATA_SERVICE_URL`, `DATA_SERVICE_TOKEN` |
-| Legacy Vercel media only, if enabled for an explicit compatibility check | `BLOB_READ_WRITE_TOKEN` |
+| Private media integration | Private R2 `MEDIA_BUCKET`, private D1 `MEDIA_BUDGET`, `JOSHBOX_RUNTIME_MODE=metered` |
 | GCP render connection | `VIDEO_PROXY_GCP_URL=https://gcp-gpu.syllabiq.ca` and the exact existing wrapper bearer as `VIDEO_PROXY_GCP_TOKEN` |
 | Optional Vast or legacy provider | Existing provider-specific URL and token pairs |
 
@@ -55,9 +57,8 @@ concurrent requests. Keep production off the migration branch until these
 controls and account headroom have been verified.
 
 - Verify the gallery loads without video requests. Playback and download should
-  request only the chosen video. New renders must save to a private store with
-  an enforced app-level byte budget, a per-output limit, a bounded archive
-  retry policy, and measured storage usage. Size the budget after checking
+  request only the chosen video. Verify new renders save to the metered private store, including denial at the
+  byte and operation limits and at the per-object retry limit. Size the budget after checking
   account-wide headroom and preserve existing user files.
 - For a Cloudflare migration, start with an isolated Standard R2 test bucket
   and one disposable sample once those limits are implemented. Verify the
@@ -72,6 +73,25 @@ controls and account headroom have been verified.
   `us-central1-a` with a six-hour STOP cap. The current launcher defaults to
   Toronto and expects a maximum of 90 minutes unless configured otherwise.
   Verify the intended VM and a short recurring STOP cap before booting.
+
+### Metered media integration
+
+Keep the default configuration auth-only. When R2 activation is authorized
+and account headroom is verified, bind a private empty Standard bucket and
+initialize a dedicated D1 database using `storage/media-budget.sql`. The
+ledger begins disabled. Configure explicit limits within the verified
+account-wide headroom before enabling it. Reserve storage bytes and
+operations before each request to R2. Storage and R2 operation reservations
+are cumulative, including failed writes. Review the ledger before changing
+limits or reconciling usage. Do not expose the bucket through any other
+binding, public hostname, or write credentials that bypass these controls.
+
+The R2 adapter caps each output at 96 MiB and three lifetime write attempts
+per object key. A ranged request reserves two reads. The ledger includes both
+D1 row writes for a save attempt in its daily allowance. It does not read Vercel Blob. Existing saves remain on
+Vercel until the legacy playback plan is verified. Keep the production route
+on Vercel while that work and integration testing are pending. A pre-existing
+R2 bucket with data needs a verified opening balance before use.
 
 ## Repeat GPU sessions
 

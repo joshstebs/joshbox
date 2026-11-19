@@ -1,0 +1,20 @@
+{
+  "name": "joshbox-local-media-test",
+  "main": "worker.ts",
+  "compatibility_date": "2026-05-15",
+  "workers_dev": false,
+  "preview_urls": false,
+  "d1_databases": [
+    {
+      "binding": "MEDIA_BUDGET",
+      "database_name": "joshbox-local-media-budget",
+      "database_id": "00000000-0000-4000-8000-000000000001"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIA_BUCKET",
+      "bucket_name": "joshbox-local-media-test"
+    }
+  ]
+}
