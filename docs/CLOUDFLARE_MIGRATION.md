@@ -37,6 +37,17 @@ separate release steps, gated on the usage checks below.
 
 ## Verify storage and request usage before cutover
 
+The project has a free-tier-only budget. Verify account-wide usage and reserve
+headroom for other applications before enabling any live media path. Workers
+Free allows 100,000 requests per day. D1 Free allows 5 million rows read and
+100,000 rows written per day, with 5 GB total storage. R2 Standard includes
+10 GB-month, 1 million Class A operations and 10 million Class B operations
+per month. R2 can bill beyond those allowances, and the Workers spending limit
+does not cover R2. Keep R2 disabled until usage controls can enforce the
+project's share, stop before the threshold, and account for retries and
+concurrent requests. Keep production off the migration branch until these
+controls and account headroom have been verified.
+
 - Verify the gallery loads without video requests. Playback and download should
   request only the chosen video. New renders must save to a private store with
   an enforced app-level byte budget, a per-output limit, a bounded archive
