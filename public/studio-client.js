@@ -3,12 +3,12 @@ import {extractLastFrame} from './last-frame.js';
 import {suggestedPrompts,appendSuggestion} from './prompt-suggestions.js';
 import {buildVideoPrompt} from './prompt-builder.js';
 import {presets,dimensionsFor,stepsForMode} from './video-presets.js';
-import {pollDelay,MAX_POLL_FAILURES} from './job-state.js';
+import {pollDelay,MAX_POLL_FAILURES,canPoll,MAX_AUTOMATIC_POLLS} from './job-state.js';
 
 const $=id=>document.getElementById(id);
 const providerLabels={default:'GPU',gcp:'Google Cloud',vast:'Vast.ai'};
 function rememberedProvider(){try{const value=localStorage.getItem('joshbox-provider');return Object.hasOwn(providerLabels,value)?value:'default';}catch{return 'default';}}
-const state={preset:presets[0],provider:rememberedProvider(),mode:'quality',workflowId:'default',loraId:'',instanceBusy:false,instanceStatus:null,capabilities:null,busy:false,unresolved:false,file:null,imageUrl:null,extension:null,current:null,jobs:[],requestId:null,pollTimer:null,pollAttempt:0,pollFailures:0,pollGeneration:0,uncertainPolls:0,logs:[]};
+const state={preset:presets[0],provider:rememberedProvider(),mode:'quality',workflowId:'default',loraId:'',instanceBusy:false,instanceStatus:null,capabilities:null,busy:false,unresolved:false,file:null,imageUrl:null,extension:null,current:null,jobs:[],requestId:null,pollTimer:null,pollAttempt:0,pollFailures:0,pollGeneration:0,pollCount:0,pollJob:null,uncertainPolls:0,logs:[]};
 $('provider').value=state.provider;
 function notice(text,error=false){const box=$(error?'error':'notice');box.textContent=text;box.hidden=!text;}
 function log(message){state.logs.push('['+new Date().toLocaleTimeString()+'] '+message);state.logs=state.logs.slice(-150);$('executionLog').textContent=state.logs.join('\n');}
@@ -137,9 +137,15 @@ $('playVideo').onclick=()=>{
 };
 async function finishJob(id){const saved=await api('/api/video/jobs/'+id);progress(saved,saved.status==='complete');if(saved.status==='complete'){state.busy=false;state.unresolved=false;state.requestId=null;clearTimeout(state.pollTimer);mountVideo(saved);await refreshGallery(false);notice('Video saved to your private gallery. You can download or extend it.');applyCapabilities();return true;}return false;}
 const MAX_UNCERTAIN_POLLS=20;
-function settle(){state.busy=false;state.unresolved=false;state.requestId=null;state.pollAttempt=0;state.pollFailures=0;state.uncertainPolls=0;}
+function settle(){state.busy=false;state.unresolved=false;state.requestId=null;state.pollAttempt=0;state.pollFailures=0;state.pollCount=0;state.pollJob=null;state.uncertainPolls=0;}
 async function monitor(id){
   clearTimeout(state.pollTimer);
+  if(state.pollJob!==id){state.pollJob=id;state.pollCount=0;}
+  if(!canPoll(state.pollCount,document.hidden)){
+    if(state.pollCount>=MAX_AUTOMATIC_POLLS){state.busy=false;state.unresolved=true;notice('Automatic status checks reached their limit. Check the GPU or refresh to monitor again; no render was resubmitted.',true);applyCapabilities();}
+    return;
+  }
+  state.pollCount+=1;
   const generation=++state.pollGeneration;
   try{const job=await api('/api/video/jobs/'+id);if(generation!==state.pollGeneration)return;
     state.pollFailures=0;progress(job,job.status==='complete');
@@ -333,6 +339,6 @@ async function changeInstance(action){
 $('refreshInstance').onclick=()=>void checkInstance();
 $('startInstance').onclick=()=>void changeInstance('start');
 $('stopInstance').onclick=()=>void changeInstance('stop');
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){void checkInstance();if(state.requestId&&!state.busy)void monitor(state.requestId);}});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(state.pollTimer);state.pollGeneration++;return;}void checkInstance();if(state.requestId)void monitor(state.requestId);});
 
 updateSuggestions();applyCapabilities();void checkConnection();void checkInstance();void refreshGallery();
