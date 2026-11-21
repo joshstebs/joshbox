@@ -5,7 +5,8 @@
   "installCommand": "pnpm install --frozen-lockfile",
   "git": {
     "deploymentEnabled": {
-      "cloudflare/joshbox-migration": false
+      "cloudflare/joshbox-migration": false,
+      "main": false
     }
   }
 }
