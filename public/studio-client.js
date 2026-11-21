@@ -3,12 +3,12 @@ import {extractLastFrame} from './last-frame.js';
 import {suggestedPrompts,appendSuggestion} from './prompt-suggestions.js';
 import {buildVideoPrompt} from './prompt-builder.js';
 import {presets,dimensionsFor,stepsForMode} from './video-presets.js';
-import {pollDelay,MAX_POLL_FAILURES} from './job-state.js';
+import {pollDelay,MAX_POLL_FAILURES,canPoll,MAX_AUTOMATIC_POLLS} from './job-state.js';
 
 const $=id=>document.getElementById(id);
 const providerLabels={default:'GPU',gcp:'Google Cloud',vast:'Vast.ai'};
 function rememberedProvider(){try{const value=localStorage.getItem('joshbox-provider');return Object.hasOwn(providerLabels,value)?value:'default';}catch{return 'default';}}
-const state={preset:presets[0],provider:rememberedProvider(),mode:'quality',workflowId:'default',loraId:'',instanceBusy:false,instanceStatus:null,capabilities:null,busy:false,unresolved:false,file:null,imageUrl:null,extension:null,current:null,jobs:[],requestId:null,pollTimer:null,pollAttempt:0,pollFailures:0,pollGeneration:0,uncertainPolls:0,logs:[]};
+const state={preset:presets[0],provider:rememberedProvider(),mode:'quality',workflowId:'default',loraId:'',instanceBusy:false,instanceStatus:null,capabilities:null,busy:false,unresolved:false,file:null,imageUrl:null,extension:null,current:null,jobs:[],requestId:null,pollTimer:null,pollAttempt:0,pollFailures:0,pollGeneration:0,pollCount:0,pollJob:null,uncertainPolls:0,logs:[]};
 $('provider').value=state.provider;
 function notice(text,error=false){const box=$(error?'error':'notice');box.textContent=text;box.hidden=!text;}
 function log(message){state.logs.push('['+new Date().toLocaleTimeString()+'] '+message);state.logs=state.logs.slice(-150);$('executionLog').textContent=state.logs.join('\n');}
@@ -108,12 +108,44 @@ function progress(data,archived=false){
   }else{$('stepLabel').textContent='Step — / —';$('progressTrack').classList.toggle('indeterminate',!['complete','failed','uncertain'].includes(data.status));$('progressBar').style.width='0%';$('progressBar').removeAttribute('aria-valuenow');}
   if(data.message&&state.logs.at(-1)?.split('] ').slice(1).join('] ')!==data.message)log(data.message);
 }
-function mountVideo(job,index=0){state.current={job,index};$('videoPlayer').src='/api/media/'+job.id+'/'+index;$('videoPlayer').hidden=false;$('emptyPreview').hidden=true;$('download').href=$('videoPlayer').src+'?download';$('download').hidden=false;$('download').download='joshbox-'+job.id+'.mp4';$('fullscreen').disabled=false;$('extend').disabled=false;$('previewTag').textContent='SAVED TO PRIVATE GALLERY';}
+function savedMediaUrl(job,index){return '/api/media/'+job.id+'/'+index;}
+function playSavedVideo(player,url){
+  if(player.getAttribute('src')!==url)player.src=url;
+  return player.play().catch(()=>notice('Use the player controls to start playback.'));
+}
+function mountVideo(job,index=0){
+  state.current={job,index};
+  const player=$('videoPlayer');
+  if(player.hasAttribute('src')){player.removeAttribute('src');player.load();}
+  player.hidden=true;
+  $('playVideo').hidden=false;
+  $('emptyPreview').hidden=true;
+  $('download').href=savedMediaUrl(job,index)+'?download';
+  $('download').hidden=false;
+  $('download').download='joshbox-'+job.id+'.mp4';
+  $('fullscreen').disabled=true;
+  $('extend').disabled=false;
+  $('previewTag').textContent='SAVED TO PRIVATE GALLERY';
+}
+$('playVideo').onclick=()=>{
+  const {job,index}=state.current;
+  const player=$('videoPlayer');
+  player.hidden=false;
+  $('playVideo').hidden=true;
+  $('fullscreen').disabled=false;
+  void playSavedVideo(player,savedMediaUrl(job,index));
+};
 async function finishJob(id){const saved=await api('/api/video/jobs/'+id);progress(saved,saved.status==='complete');if(saved.status==='complete'){state.busy=false;state.unresolved=false;state.requestId=null;clearTimeout(state.pollTimer);mountVideo(saved);await refreshGallery(false);notice('Video saved to your private gallery. You can download or extend it.');applyCapabilities();return true;}return false;}
 const MAX_UNCERTAIN_POLLS=20;
-function settle(){state.busy=false;state.unresolved=false;state.requestId=null;state.pollAttempt=0;state.pollFailures=0;state.uncertainPolls=0;}
+function settle(){state.busy=false;state.unresolved=false;state.requestId=null;state.pollAttempt=0;state.pollFailures=0;state.pollCount=0;state.pollJob=null;state.uncertainPolls=0;}
 async function monitor(id){
   clearTimeout(state.pollTimer);
+  if(state.pollJob!==id){state.pollJob=id;state.pollCount=0;}
+  if(!canPoll(state.pollCount,document.hidden)){
+    if(state.pollCount>=MAX_AUTOMATIC_POLLS){state.busy=false;state.unresolved=true;notice('Automatic status checks reached their limit. Check the GPU or refresh to monitor again; no render was resubmitted.',true);applyCapabilities();}
+    return;
+  }
+  state.pollCount+=1;
   const generation=++state.pollGeneration;
   try{const job=await api('/api/video/jobs/'+id);if(generation!==state.pollGeneration)return;
     state.pollFailures=0;progress(job,job.status==='complete');
@@ -175,9 +207,44 @@ async function generate(event){
 async function extendCurrent(){if(!state.current||state.busy)return;const previous=state.current;$('extend').disabled=true;notice('Preparing the last frame…');try{const frame=await extractLastFrame('/api/media/'+previous.job.id+'/'+previous.index);setImage(frame,previous);$('positivePrompt').value='';updateSuggestions();notice('Last frame selected. Write the next action to generate a new clip.');$('positivePrompt').scrollIntoView({behavior:'smooth',block:'center'});$('positivePrompt').focus({preventScroll:true});}catch(e){notice(e.message,true);}finally{$('extend').disabled=false;}}
 async function applyImage(job,index){const response=await fetch('/api/media/'+job.id+'/'+index);if(!response.ok)throw new Error('Saved image could not be loaded.');const blob=await response.blob();setImage(new File([blob],'gallery-image',{type:blob.type}));$('imagePicker').close();$('positivePrompt').scrollIntoView({behavior:'smooth',block:'center'});}
 async function refreshGallery(resume=true){try{const result=await api('/api/studio');state.jobs=result.jobs;const outputs=result.jobs.filter(j=>j.status==='complete').flatMap(job=>job.media.map((media,index)=>({job,media,index})));$('gallery').replaceChildren();$('pickerImages').replaceChildren();let imageCount=0;
-  for(const {job,media,index} of outputs){const item=document.createElement('article');item.className='gallery-item';const preview=document.createElement(media.kind==='video'?'video':'img');preview.src='/api/media/'+job.id+'/'+index;if(media.kind==='video'){preview.controls=true;preview.playsInline=true;preview.preload='metadata';}else{preview.alt=job.prompt.slice(0,120);preview.loading='lazy';}
-    const prompt=document.createElement('p');prompt.textContent=job.prompt;const actions=document.createElement('div');actions.className='actions';const download=document.createElement('a');download.className='button subtle';download.textContent='↓ Download';download.href=preview.src+'?download';download.download='';const action=document.createElement('button');action.type='button';action.className='button primary';action.textContent=media.kind==='video'?'+ Extend Video':'Use image';action.onclick=()=>{if(media.kind==='video'){state.current={job,index};void extendCurrent();}else void applyImage(job,index).catch(e=>notice(e.message,true));};actions.append(download,action);item.append(preview,prompt,actions);$('gallery').append(item);
-    if(media.kind==='image'){imageCount++;const button=document.createElement('button');button.type='button';button.setAttribute('aria-label','Use image: '+job.prompt.slice(0,60));const thumbnail=document.createElement('img');thumbnail.src=preview.src;thumbnail.alt=job.prompt.slice(0,120);button.append(thumbnail);button.onclick=()=>void applyImage(job,index).catch(e=>notice(e.message,true));$('pickerImages').append(button);}}
+  const isAvailable=media=>!result.mediaBackend||(media.storage??'blob')===result.mediaBackend;
+  for(const {job,media,index} of outputs){
+    const item=document.createElement('article');
+    item.className='gallery-item';
+    if(!isAvailable(media)){
+      const prompt=document.createElement('p');
+      prompt.textContent=job.prompt;
+      const location=document.createElement('p');
+      location.className='hint';
+      location.textContent='Saved in the previous Studio storage.';
+      item.append(prompt,location);
+      $('gallery').append(item);
+      continue;
+    }
+    const url=savedMediaUrl(job,index);
+    let preview;
+    if(media.kind==='video'){
+      const play=document.createElement('button');
+      play.type='button';
+      play.className='button subtle';
+      play.textContent='Play video';
+      play.onclick=()=>{
+        const player=document.createElement('video');
+        player.controls=true;
+        player.playsInline=true;
+        play.replaceWith(player);
+        void playSavedVideo(player,url);
+      };
+      preview=play;
+    }else{
+      const image=document.createElement('img');
+      image.alt=job.prompt.slice(0,120);
+      image.loading='lazy';
+      image.src=url;
+      preview=image;
+    }
+    const prompt=document.createElement('p');prompt.textContent=job.prompt;const actions=document.createElement('div');actions.className='actions';const download=document.createElement('a');download.className='button subtle';download.textContent='↓ Download';download.href=url+'?download';download.download='';const action=document.createElement('button');action.type='button';action.className='button primary';action.textContent=media.kind==='video'?'+ Extend Video':'Use image';action.onclick=()=>{if(media.kind==='video'){state.current={job,index};void extendCurrent();}else void applyImage(job,index).catch(e=>notice(e.message,true));};actions.append(download,action);item.append(preview,prompt,actions);$('gallery').append(item);
+    if(media.kind==='image'){imageCount++;const button=document.createElement('button');button.type='button';button.setAttribute('aria-label','Use image: '+job.prompt.slice(0,60));const thumbnail=document.createElement('img');thumbnail.loading='lazy';thumbnail.src=url;thumbnail.alt=job.prompt.slice(0,120);button.append(thumbnail);button.onclick=()=>void applyImage(job,index).catch(e=>notice(e.message,true));$('pickerImages').append(button);}}
   if(!outputs.length){const text=document.createElement('p');text.className='hint';text.textContent='No creations saved yet. Finished videos will be archived here before they become downloadable.';$('gallery').append(text);}
   $('pickerEmpty').hidden=imageCount>0;
   const pending=result.jobs.find(j=>j.backend==='proxy'&&!['complete','failed'].includes(j.status));if(resume&&pending&&!state.busy){
@@ -185,7 +252,7 @@ async function refreshGallery(resume=true){try{const result=await api('/api/stud
     if(provider!==state.provider){state.provider=provider;$('provider').value=provider;void checkConnection();}
     state.requestId=pending.id;state.busy=true;applyCapabilities();void monitor(pending.id);
   }
-  const latest=outputs.find(x=>x.media.kind==='video');if(latest&&!state.current)mountVideo(latest.job,latest.index);
+  const latest=outputs.find(x=>x.media.kind==='video'&&isAvailable(x.media));if(latest&&!state.current)mountVideo(latest.job,latest.index);
 }catch(e){notice(e.message,true);}}
 
 function updateDuration(){$('durationReadout').textContent='~'+(Number($('frames').value)/Number($('fps').value)).toFixed(1)+' seconds · '+$('frames').value+' frames at '+$('fps').value+' FPS';}
@@ -272,6 +339,6 @@ async function changeInstance(action){
 $('refreshInstance').onclick=()=>void checkInstance();
 $('startInstance').onclick=()=>void changeInstance('start');
 $('stopInstance').onclick=()=>void changeInstance('stop');
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){void checkInstance();if(state.requestId&&!state.busy)void monitor(state.requestId);}});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(state.pollTimer);state.pollGeneration++;return;}void checkInstance();if(state.requestId)void monitor(state.requestId);});
 
 updateSuggestions();applyCapabilities();void checkConnection();void checkInstance();void refreshGallery();

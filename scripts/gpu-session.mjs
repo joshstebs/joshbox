@@ -9,7 +9,9 @@
 // The tunnel itself is free; Cloud NAT is what lets a private VM reach
 // Cloudflare. Keeping it while the VM is stopped is pure idle spend, so `down`
 // removes it and `up` recreates it. Deletion is refused while any other VM in
-// the region is not TERMINATED.
+// the region is not TERMINATED. The router is never deleted: it is not billed
+// while idle, and this script only knows the NAT name it manages, so removing
+// the router could take a differently named NAT down with it.
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
@@ -20,6 +22,7 @@ const config = {
   router: process.env.GCP_NAT_ROUTER || 'joshbox-nane2-router',
   nat: process.env.GCP_NAT_NAME || 'joshbox-nane2-nat',
   network: process.env.GCP_NAT_NETWORK || 'default',
+  subnet: process.env.GCP_NAT_SUBNET,
   diskGb: Number(process.env.GCP_DISK_GB || '200'),
 };
 
@@ -86,32 +89,44 @@ function natExists() {
   ], { allowFailure: true }).ok;
 }
 
-function ensureNat() {
+// Read the router once so permission errors cannot masquerade as absent NAT.
+function sessionNat() {
+  if (!process.env.GCP_NAT_ROUTER || !process.env.GCP_NAT_NAME || !config.subnet) {
+    throw new Error('Set GCP_NAT_ROUTER, GCP_NAT_NAME and GCP_NAT_SUBNET to the verified session resources.');
+  }
   const region = regionForZone(config.zone);
-  if (!routerExists()) {
-    console.log(`creating router ${config.router} (${region})`);
-    gcloud(['compute', 'routers', 'create', config.router, `--region=${region}`,
-      `--network=${config.network}`, `--project=${config.project}`, '--quiet']);
+  const router = JSON.parse(gcloud(['compute', 'routers', 'describe', config.router,
+    `--region=${region}`, `--project=${config.project}`, '--format=json']).out);
+  const vm = JSON.parse(gcloud(['compute', 'instances', 'describe', config.instance,
+    `--zone=${config.zone}`, `--project=${config.project}`, '--format=json(networkInterfaces)']).out);
+  const nic = vm.networkInterfaces?.[0];
+  const subnet = nic?.subnetwork;
+  if (!subnet || subnet.split('/').at(-1) !== config.subnet ||
+      !router.network || router.network !== nic.network || nic.accessConfigs?.length) {
+    throw new Error('The configured router and subnet must match the existing private VM.');
   }
-  if (!natExists()) {
-    console.log(`creating NAT ${config.nat} on ${config.router}`);
-    gcloud(['compute', 'routers', 'nats', 'create', config.nat, `--router=${config.router}`,
-      `--region=${region}`, '--auto-allocate-nat-external-ips', '--nat-all-subnet-ip-ranges',
-      `--project=${config.project}`, '--quiet']);
+  const nat = (router.nats ?? []).find(entry => entry.name === config.nat);
+  if (nat && (nat.sourceSubnetworkIpRangesToNat !== 'LIST_OF_SUBNETWORKS' ||
+      nat.subnetworks?.length !== 1 || nat.subnetworks[0].name !== subnet ||
+      nat.subnetworks[0].sourceIpRangesToNat?.join() !== 'PRIMARY_IP_RANGE')) {
+    throw new Error('Existing NAT does not match the dedicated VM-subnet profile. Resolve its scope before continuing.');
   }
+  return nat;
+}
+
+function ensureNat() {
+  if (sessionNat()) return;
+  console.log(`creating NAT ${config.nat} on ${config.router} for ${config.subnet}`);
+  gcloud(['compute', 'routers', 'nats', 'create', config.nat, `--router=${config.router}`,
+    `--region=${regionForZone(config.zone)}`, '--auto-allocate-nat-external-ips',
+    `--nat-custom-subnet-ip-ranges=${config.subnet}`, `--project=${config.project}`, '--quiet']);
 }
 
 function removeNat() {
-  const region = regionForZone(config.zone);
-  if (!natExists()) return;
+  if (!sessionNat()) return;
   console.log(`deleting NAT ${config.nat} (idle cost removed)`);
   gcloud(['compute', 'routers', 'nats', 'delete', config.nat, `--router=${config.router}`,
-    `--region=${region}`, `--project=${config.project}`, '--quiet']);
-  if (routerExists()) {
-    console.log(`deleting empty router ${config.router}`);
-    gcloud(['compute', 'routers', 'delete', config.router, `--region=${region}`,
-      `--project=${config.project}`, '--quiet']);
-  }
+    `--region=${regionForZone(config.zone)}`, `--project=${config.project}`, '--quiet']);
 }
 
 function otherInstancesInRegion() {
@@ -120,8 +135,35 @@ function otherInstancesInRegion() {
     'compute', 'instances', 'list', `--project=${config.project}`,
     '--filter', `zone:${region} AND status!=TERMINATED`, '--format=value(name)',
   ], { allowFailure: true });
-  if (!ok) return [];
+  // A failed query must not read as "nothing else is running": that would let
+  // `down` delete NAT out from under another VM. null means "could not confirm".
+  if (!ok) return null;
   return out.split(/\s+/).filter(Boolean).filter((name) => name !== config.instance);
+}
+
+/** Parse the recurring Compute Engine STOP policy. */
+export function runtimeCapFromDescribe(output, maxMinutes = 90) {
+  const [action = '', seconds = '', nanos = '0'] = String(output || '').trim().split(/\s+/);
+  const value = Number(seconds);
+  const fractional = Number(nanos);
+  const configured = action === 'STOP' && /^\d+$/.test(seconds) && Number.isSafeInteger(value) && value >= 30 &&
+    /^\d+$/.test(nanos) && fractional < 1e9 && value + fractional / 1e9 <= maxMinutes * 60;
+  return { configured, action: action || 'none', minutes: configured ? Math.round(value / 60) : null };
+}
+
+/** Read Compute Engine's recurring stop policy for this instance. */
+function runtimeCap(maxMinutes) {
+  const { ok, out } = gcloud([
+    'compute', 'instances', 'describe', config.instance,
+    `--zone=${config.zone}`, `--project=${config.project}`,
+    '--format=value(scheduling.instanceTerminationAction,scheduling.maxRunDuration.seconds,scheduling.maxRunDuration.nanos)',
+  ], { allowFailure: true });
+  return ok ? runtimeCapFromDescribe(out, maxMinutes) : { configured: false, action: 'unreadable', minutes: null };
+}
+
+/** NAT may go only when both facts are confirmed. */
+export function natRemovable(status, others) {
+  return status === 'TERMINATED' && Array.isArray(others) && others.length === 0;
 }
 
 function waitForStatus(targets, timeoutMinutes) {
@@ -135,7 +177,8 @@ function waitForStatus(targets, timeoutMinutes) {
 }
 
 function startInstance(status) {
-  if (status === 'RUNNING' || status === 'STAGING') return;
+  if (status === 'RUNNING' || status === 'STAGING' || status === 'PROVISIONING') return;
+  if (status !== 'TERMINATED') throw new Error(`Cannot start from state ${status}.`);
   console.log(`starting ${config.instance}`);
   try {
     gcloud(['compute', 'instances', 'start', config.instance, `--zone=${config.zone}`,
@@ -150,15 +193,68 @@ function startInstance(status) {
     throw error;
   }
   console.log(`waiting for RUNNING (was ${status})…`);
-  waitForStatus(['RUNNING'], 10);
+  const finalStatus = waitForStatus(['RUNNING'], 10);
+  if (finalStatus !== 'RUNNING') {
+    // Creating NAT for a VM that is not up is idle billing for nothing. `up` is
+    // idempotent, so rerunning it once the instance is RUNNING finishes the job.
+    throw new Error(`${config.instance} did not reach RUNNING within 10 minutes (currently ${finalStatus}). No NAT was created, so nothing is billing for egress. Check the instance, then rerun up.`);
+  }
+}
+
+function requireSessionTarget() {
+  const variables = ['GCP_INSTANCE_PROJECT', 'GCP_INSTANCE_ZONE', 'GCP_INSTANCE_NAME'];
+  const missing = variables.filter(name => !process.env[name]?.trim());
+  if (missing.length) throw new Error('Set the verified GPU target before checking or starting a session: ' + missing.join(', '));
+}
+
+function verifyRuntimeCap() {
+  // Starting from here bypasses the Studio's Start gate, so the independent
+  // spend safeguard has to be enforced here: Compute Engine's recurring STOP
+  // policy is the only cap that still fires when the app is not polling.
+  const configuredMax = Number(process.env.GCP_MAX_RUNTIME_MINUTES || '90');
+  const maxMinutes = Number.isFinite(configuredMax) && configuredMax > 0 ? configuredMax : 90;
+  const cap = runtimeCap(maxMinutes);
+  if (!cap.configured) {
+    throw new Error(
+      `Refusing to start: no recurring Compute Engine STOP limit within ${maxMinutes} minutes (saw ${cap.action}). ` +
+        'The Studio idle-stop depends on the app polling, so it cannot replace this cap. Set it first, then rerun up:\n' +
+        `  gcloud compute instances set-scheduling ${config.instance} --zone=${config.zone} --project=${config.project} ` +
+        '--max-run-duration=<approved-duration> --instance-termination-action=STOP',
+    );
+  }
+  return {cap, maxMinutes};
+}
+
+function preflight() {
+  requireSessionTarget();
+  const status = instanceStatus();
+  if (status !== 'TERMINATED') throw new Error(`Expected a stopped GPU for preflight; saw ${status}.`);
+  const {cap} = verifyRuntimeCap();
+  const nat = sessionNat();
+  console.log(`Preflight passed for ${config.project}/${config.zone}/${config.instance}: STOP cap ${cap.minutes} min; scoped NAT ${nat ? 'present' : 'absent'}.`);
 }
 
 function up() {
+  requireSessionTarget();
   const status = instanceStatus();
   if (status === 'MISSING') throw new Error(`Instance ${config.instance} does not exist.`);
+  const {cap, maxMinutes} = verifyRuntimeCap();
+  console.log(`runtime cap: ${cap.minutes} min, Compute Engine STOP`);
+  if (status === 'TERMINATED' || status === 'RUNNING') sessionNat();
   // Start first: if the zone is out of capacity, no NAT is created and left
   // billing for a GPU that never came up.
   startInstance(status);
+  const currentStatus = instanceStatus();
+  if (currentStatus !== 'RUNNING') {
+    throw new Error(`NAT creation skipped: ${config.instance} is ${currentStatus}. Rerun up when it reaches RUNNING.`);
+  }
+  const deadline = gcloud(['compute', 'instances', 'describe', config.instance,
+    `--zone=${config.zone}`, `--project=${config.project}`,
+    '--format=value(resourceStatus.terminationTimestamp)']).out;
+  const remaining = Date.parse(deadline) - Date.now();
+  if (!(remaining > 0 && remaining <= maxMinutes * 60_000)) {
+    throw new Error('NAT creation skipped: no active Compute Engine shutdown deadline within the session budget. Run gpu:down.');
+  }
   ensureNat();
   console.log(`instance: ${instanceStatus()} · NAT present: ${natExists()}`);
   console.log('Next: open JoshBox, choose Google Cloud, confirm the workflow is ready.');
@@ -171,11 +267,22 @@ function down() {
     gcloud(['compute', 'instances', 'stop', config.instance, `--zone=${config.zone}`,
       `--project=${config.project}`, '--quiet']);
     console.log('waiting for TERMINATED…');
-    waitForStatus(['TERMINATED'], 10);
+    const stopped = waitForStatus(['TERMINATED'], 10);
+    if (stopped !== 'TERMINATED') {
+      // Deleting NAT under a VM that is still stopping or running cuts its egress.
+      throw new Error(`${config.instance} did not reach TERMINATED within 10 minutes (currently ${stopped}). NAT was kept; rerun down once the instance is TERMINATED.`);
+    }
   }
+  // Re-read: only a confirmed TERMINATED instance makes the NAT idle.
+  const finalStatus = instanceStatus();
   const others = otherInstancesInRegion();
-  if (others.length) {
-    console.log(`keeping NAT: other VMs in this region are not terminated (${others.join(', ')})`);
+  if (!natRemovable(finalStatus, others)) {
+    const reason = finalStatus !== 'TERMINATED'
+      ? `${config.instance} is ${finalStatus}, not TERMINATED`
+      : others === null
+        ? 'other VMs in this region could not be listed'
+        : `other VMs in this region are not terminated (${others.join(', ')})`;
+    console.log(`keeping NAT: ${reason}`);
   } else {
     removeNat();
   }
@@ -212,12 +319,13 @@ function report() {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const command = process.argv[2];
   try {
-    if (command === 'up') up();
+    if (command === 'preflight') preflight();
+    else if (command === 'up') up();
     else if (command === 'down') down();
     else if (command === 'status') status();
     else if (command === 'snapshot') snapshot();
     else {
-      console.error('Usage: node scripts/gpu-session.mjs up|down|status|snapshot');
+      console.error('Usage: node scripts/gpu-session.mjs preflight|up|down|status|snapshot');
       process.exitCode = 64;
     }
   } catch (error) {

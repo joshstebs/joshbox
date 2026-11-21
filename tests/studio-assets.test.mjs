@@ -26,3 +26,29 @@ test('the render monitor exposes a non-destructive release control', () => {
   assert.ok(html.includes('id="abandon"'));
   assert.ok(html.includes('Stop monitoring'));
 });
+
+test('saved videos wait for a play action before receiving a media URL', () => {
+  const client = readFileSync(file('public/studio-client.js'), 'utf8');
+  assert.match(html, /<video id="videoPlayer"[^>]*preload="none"[^>]*>/);
+  assert.doesNotMatch(html, /<video id="videoPlayer"[^>]*\b(?:src|loop)=/);
+
+  const mount = client.slice(client.indexOf('function mountVideo('), client.indexOf("$('playVideo').onclick"));
+  assert.match(mount, /removeAttribute\('src'\)/);
+  assert.doesNotMatch(mount, /\.src\s*=/);
+  assert.match(client, /\$\('playVideo'\)\.onclick=\(\)=>\{[\s\S]*?playSavedVideo\(player,savedMediaUrl\(job,index\)\)/);
+  assert.match(client, /play\.onclick=\(\)=>\{[\s\S]*?createElement\('video'\)[\s\S]*?playSavedVideo\(player,url\)/);
+  assert.doesNotMatch(client, /\.preload\s*=\s*['"]metadata/);
+});
+
+import {canPoll,MAX_AUTOMATIC_POLLS} from '../public/job-state.js';
+test('automatic polling is bounded and pauses in hidden tabs',()=>{
+  assert.equal(MAX_AUTOMATIC_POLLS,240);
+  assert.equal(canPoll(0,false),true);
+  assert.equal(canPoll(0,true),false);
+  assert.equal(canPoll(239,false),true);
+  assert.equal(canPoll(240,false),false);
+  const client=readFileSync(file('public/studio-client.js'),'utf8');
+  assert.match(client,/canPoll\(state\.pollCount,document\.hidden\)/);
+  assert.match(client,/state\.pollCount\+=1/);
+  assert.match(client,/if\(document\.hidden\)\{clearTimeout\(state\.pollTimer\);state\.pollGeneration\+\+/);
+});

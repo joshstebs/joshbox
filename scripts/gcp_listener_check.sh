@@ -7,7 +7,13 @@ case "${1:-}" in
   *) printf 'Usage: %s before|ready\n' "$0" >&2; exit 2 ;;
 esac
 
-if ! listeners=$(ss -H -ltn); then
+err="$(mktemp)"
+trap 'rm -f -- "$err"' EXIT
+# `ss` can exit 0 while writing nothing usable to stdout (for example when
+# netlink is denied). An empty table would make the "before" gate vacuously
+# pass, so any diagnostic output is treated as a failed inspection.
+if ! listeners=$(ss -H -ltn 2>"$err") || [[ -s "$err" ]]; then
+  cat -- "$err" >&2
   printf 'Unable to inspect TCP listeners.\n' >&2
   exit 1
 fi

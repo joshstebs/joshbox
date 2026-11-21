@@ -57,6 +57,7 @@ test('GCP Studio start requires a recurring STOP policy within its runtime budge
   const schedule={instanceTerminationAction:'STOP',maxRunDuration:{seconds:'5400'}};
   assert.deepEqual(gcpRuntimeGuard({status:'TERMINATED',scheduling:schedule},90),{configured:true,deadline:null});
   for(const scheduling of [undefined,{...schedule,instanceTerminationAction:'DELETE'},
+    // A one-shot absolute deadline without a recurring max-run-duration is not a cap.
     {instanceTerminationAction:'STOP',terminationTime:'2026-11-14T08:00:00Z'},
     {...schedule,maxRunDuration:{seconds:'5400',nanos:1}},
     {...schedule,maxRunDuration:{seconds:'NaN'}}]){

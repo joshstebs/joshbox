@@ -259,7 +259,11 @@ async def lifespan(_app):
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 
 @app.get('/healthz')
-async def healthz(): return {'service': 'JoshBox', 'running': True}
+async def healthz():
+    # Non-secret deployment identity. A readiness check can compare the local
+    # and public answers to prove the public hostname reaches THIS wrapper
+    # instead of another tunnel's backend (for example the Vast one).
+    return {'service': 'JoshBox', 'running': True, 'deployment': os.environ.get('JOSHBOX_DEPLOYMENT_ID', '').strip()[:64]}
 
 @app.get('/api/capabilities', dependencies=[Depends(auth)])
 async def capabilities():
