@@ -23,7 +23,7 @@ case "$provider" in
       if "$root/.venv/bin/python" "$root/vast/verify_capabilities.py" http://127.0.0.1:8080; then break; fi
       sleep 2
     done
-    "$root/.venv/bin/python" "$root/vast/verify_capabilities.py" http://127.0.0.1:8080
+    "$root/.venv/bin/python" "$root/vast/verify_capabilities.py" http://127.0.0.1:8080 "${models:-${JOSHBOX_MODELS:-}}" || { echo "Selected GCP workflows are unavailable. Inspect Studio model requirements." >&2; exit 1; }
     if ! systemctl is-active --quiet joshbox-gcp-tunnel.service; then
       bash "$root/scripts/gcp_tunnel_service.sh"
     fi

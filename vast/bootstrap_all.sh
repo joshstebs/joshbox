@@ -104,6 +104,7 @@ PY
 )"
 fi
 if [[ -n "$JOSHBOX_MODELS" ]]; then
+  [[ "$JOSHBOX_MODELS" =~ ^(wan22_5b|wan22_14b|minimax_h3|ltx13b|hunyuan15)(,(wan22_5b|wan22_14b|minimax_h3|ltx13b|hunyuan15))*$ ]] || die "Invalid model selection."
   if grep -q '^JOSHBOX_MODELS=' "$ENV_FILE"; then
     sed -i "s|^JOSHBOX_MODELS=.*|JOSHBOX_MODELS=$JOSHBOX_MODELS|" "$ENV_FILE"
   else
@@ -175,5 +176,5 @@ done
 start_tunnel
 
 export VIDEO_PROXY_TOKEN
-"$APP_PYTHON" "$ROOT/vast/verify_capabilities.py" http://127.0.0.1:8080
+"$APP_PYTHON" "$ROOT/vast/verify_capabilities.py" http://127.0.0.1:8080 "$JOSHBOX_MODELS" || die "Selected workflows are unavailable. Inspect Studio model requirements and reload the wrapper between jobs after changing workflows."
 note "Local capability check passed. Select Vast.ai in Studio to verify the protected connection."

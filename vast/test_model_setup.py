@@ -133,7 +133,7 @@ class ModelSetupTests(unittest.TestCase):
             ('minimax_h3',124,20,24,1344,768),('hunyuan15',121,50,24,1280,720),
             ('ltx13b',97,8,24,768,512),('wan22_14b',81,20,16,1024,576)]:
             for mode, filename in CATALOG[model]['workflows'].items():
-                if model=='minimax_h3' and mode=='fast': steps=8
+                if mode=='fast' and model in ('minimax_h3','wan22_14b'): steps={'minimax_h3':8,'wan22_14b':4}[model]
                 key='WORKFLOW_'+CATALOG[model]['env']+'_'+mode.upper()+'_PATH'
                 with self.subTest(model=model,mode=mode), patch.dict(os.environ, {key:str(ROOT/'workflows'/filename)}):
                     settings=proxy.Settings(request_id='00000000-0000-0000-0000-000000000001',owner_id='fixture',prompt='A breeze moves through a forest',model=model,mode=mode,width=width,height=height,frames=frames,steps=steps,fps=fps,seed=42)
