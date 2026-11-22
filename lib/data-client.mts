@@ -13,7 +13,8 @@ export async function queryDataService(sql:string,params:unknown[],method:SqlMet
   const url=new URL(base);
   if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash)throw new Error('JoshBox data service address is invalid.');
   const controller=AbortSignal.timeout(20000);
-  const response=await fetch(new URL('/query',url),{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({sql,params,method}),cache:'no-store',redirect:'error',signal:controller});
+  const response=await fetch(new URL('/query',url),{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({sql,params,method}),cache:'no-store',redirect:'manual',signal:controller});
+  if(response.status>=300&&response.status<400)throw new Error('JoshBox data service redirected the query; check its address and credentials.');
   if(!response.ok)throw new Error('JoshBox data service did not complete the query.');
   const result=await response.json() as {rows:unknown[][]};
   if(!Array.isArray(result.rows))throw new Error('The data service returned an invalid query result.');

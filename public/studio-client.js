@@ -14,7 +14,10 @@ function notice(text,error=false){const box=$(error?'error':'notice');box.textCo
 function log(message){state.logs.push('['+new Date().toLocaleTimeString()+'] '+message);state.logs=state.logs.slice(-150);$('executionLog').textContent=state.logs.join('\n');}
 async function api(url,options={}){const response=await fetch(url,{...options,cache:'no-store',signal:options.signal||AbortSignal.timeout(30000)});let value;try{value=await response.json();}catch{throw new Error('Sign in again or check your connection.');}if(!response.ok)throw new Error(value.error||value.detail||'The request failed.');return value;}
 function selectedWorkflow(mode=state.mode){return state.capabilities?.workflows?.find(w=>w.id===state.workflowId&&w.model===state.preset.model&&w.mode===mode);}
-function profile(mode=state.mode){return (mode===state.mode?selectedWorkflow(mode):null)||state.capabilities?.profiles?.[state.preset.model]?.[mode];}
+function profile(mode=state.mode){const base=state.capabilities?.profiles?.[state.preset.model]?.[mode];
+  const selected=mode===state.mode?selectedWorkflow(mode):null;
+  if(selected?.id==='default')return {...base,...selected};
+  return selected||base;}
 function renderCreativeOptions(){
   const options=(state.capabilities?.workflows||[]).filter(w=>w.model===state.preset.model&&w.mode===state.mode);
   if(!options.some(w=>w.id===state.workflowId)){state.workflowId='default';state.loraId='';}
@@ -58,7 +61,7 @@ function applyCapabilities(){
   $('randomSeed').disabled=state.busy||(connected&&!controls.includes('seed'));$('adultOnly').disabled=state.busy;
   $('generateLabel').textContent=state.busy?'Rendering…':state.unresolved?'Check existing generation':'Generate Video';
   $('renderSpinner').hidden=!state.busy;$('abandon').hidden=!state.busy&&!state.unresolved;
-  $('generationHint').textContent=loraRequired?'Select an installed LoRA for this workflow.':state.unresolved?'Refresh the existing job before generating again.':!connected?'Connect the GPU proxy to generate. No instance is started by this app.':!info?.ready?'This setup needs an exported workflow on your GPU.':'Keep the GPU running until your video is saved to the gallery.';
+  $('generationHint').textContent=loraRequired?'Select an installed LoRA for this workflow.':state.unresolved?'Refresh the existing job before generating again.':!connected?'Connect the GPU proxy to generate. No instance is started by this app.':!info?.ready?(info?.missing?.length?'Setup needed: '+info.missing.join(', '):'This setup needs an exported workflow on your GPU.'):'Keep the GPU running until your video is saved to the gallery.';
   $('selectedModel').textContent=state.preset.name.replace(/^[ϟ✦] /,'');
   $('qualityMode').classList.toggle('selected',state.mode==='quality');$('qualityMode').setAttribute('aria-pressed',String(state.mode==='quality'));
   $('fastMode').classList.toggle('selected',state.mode==='fast');$('fastMode').setAttribute('aria-pressed',String(state.mode==='fast'));

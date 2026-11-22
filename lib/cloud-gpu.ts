@@ -87,7 +87,7 @@ async function gcpToken(json:string|null,request?:OidcRequest|null):Promise<stri
     const key=await crypto.subtle.importKey('pkcs8',privateKeyBytes,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['sign']);
     const signature=new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',key,enc.encode(header+'.'+payload)));
     const assertion=header+'.'+payload+'.'+b64url(signature);
-    const response=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion}),redirect:'error',signal:AbortSignal.timeout(15000)});
+    const response=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion}),redirect:'manual',signal:AbortSignal.timeout(15000)});
     if(!response.ok)throw new Error('Google Cloud OAuth refused the service account.');
     const result=await response.json() as {access_token?:string};
     if(!result.access_token)throw new Error('Google Cloud returned no access token.');
@@ -107,7 +107,7 @@ async function checkedJson(response:Response,provider:ManagedProvider):Promise<R
 }
 // A provider timeout must read as a timeout, not as a JoshBox crash.
 async function providerFetch(url:string,init:RequestInit,provider:ManagedProvider):Promise<Response>{
-  try{return await fetch(url,{...init,redirect:'error',signal:AbortSignal.timeout(15000)});}
+  try{return await fetch(url,{...init,redirect:'manual',signal:AbortSignal.timeout(15000)});}
   catch(e){
     const timeout=e instanceof Error&&(e.name==='TimeoutError'||e.name==='AbortError');
     const label=provider==='vast'?'Vast.ai':'Google Cloud';

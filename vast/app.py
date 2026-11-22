@@ -287,8 +287,8 @@ async def capabilities():
                 missing = missing_requirements(graph, object_info)
                 controls = [key for key in ('width','height','frames','fps','steps','seed','negative','motion_bucket','motion_scale') if ('"$' + key + '"') in text]
                 modes[mode] = {'ready': not missing, 'missing': missing, 'fixed': fixed_controls(graph), 'controls': controls, 'h3': any(n['class_type']=='MiniMaxH3ImageToVideo' for n in graph.values())}
-                workflow_options.append({'id':'default','model':model,'mode':mode,'name':'Default '+mode.title(),'ready':not missing,'loras':usable_loras(catalog,model,mode,graph,object_info)})
-            except HTTPException: modes[mode] = {'ready': False, 'controls': []}
+                workflow_options.append({'id':'default','model':model,'mode':mode,'name':'Default '+mode.title(),**modes[mode],'loras':usable_loras(catalog,model,mode,graph,object_info)})
+            except HTTPException as exc: modes[mode] = {'ready': False, 'controls': [], 'missing': [str(exc.detail)]}
         profiles[model] = modes
     for entry in catalog['workflows']:
         try:
