@@ -162,6 +162,7 @@ def _check_h3(graph: dict[str, Any], mode: str, settings: Any, loras: list[tuple
         errors.append("MiniMax H3 Fast must run 8 steps; got " + str(settings_steps) + ".")
     if mode == "quality" and settings_steps is not None and settings_steps < 20:
         errors.append("MiniMax H3 Quality needs at least 20 steps; got " + str(settings_steps) + ".")
+
     width, height = _number(_field(settings, "width")), _number(_field(settings, "height"))
     if width is not None and height is not None and (width % 32 or height % 32):
         hint = " 1280x720 is not a valid H3 canvas." if (width, height) == (1280, 720) else ""
@@ -196,9 +197,10 @@ def _check_wan14(graph: dict[str, Any], settings: Any, loras: list[tuple[str, st
             errors.append("Do not apply an active LoRA to the high-noise Wan expert; use the low-noise expert only.")
 
     turbo = any(TURBO_LORA.search(name) for _, name in loras)
-    expected_steps = 8 if turbo else 30
+    four_step = any(re.search(r"4[-_ ]?step", name, re.I) for _, name in loras)
+    expected_steps = 4 if four_step else 8 if turbo else 30
     expected_cfg = 1.0 if turbo else 3.5
-    split = 4 if turbo else 15
+    split = 2 if four_step else 4 if turbo else 15
 
     advanced = _of(graph, "KSamplerAdvanced")
     if advanced and len(advanced) < 2:
