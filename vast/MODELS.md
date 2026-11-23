@@ -4,11 +4,11 @@ JoshBox includes the following local image-to-video packs. Existing operator wor
 
 | Pack ID | Model and dependencies | Bundled modes |
 | --- | --- | --- |
-| `minimax_h3` | MiniMax H3 pruned INT8 FL2VA, Qwen3-VL NVFP4 encoder, video INT8 VAE, audio FP32 VAE | Quality; Fast with official FL2V eight-step turbo LoRA |
+| `minimax_h3` | MiniMax H3 pruned INT8 FL2VA, Qwen3-VL NVFP4 encoder, video INT8 VAE, audio FP32 VAE | Quality, 20 steps, 1344×768; Fast with official FL2V eight-step turbo LoRA |
 | `ltx13b` | LTX-Video 0.9.8 13B distilled FP8 checkpoint, T5 XXL FP16, pinned official Lightricks nodes | Fast, fixed eight-step sigma schedule |
 | `hunyuan15` | HunyuanVideo 1.5 720p I2V CFG-distilled FP8, Qwen 2.5 VL FP8, ByT5, SigCLIP vision, Hunyuan 1.5 VAE | Quality, fixed 50 steps / CFG 1 / shift 7 |
-| `wan22_14b` | High- and low-noise I2V FP8 experts, UMT5 FP8, Wan 2.1 VAE | Quality, 20 steps split at step 10 |
-| `wan22_5b` | Existing verified TI2V 5B FP16, UMT5 FP8, Wan 2.2 VAE | Existing Quality graph |
+| `wan22_14b` | High- and low-noise I2V FP8 experts, UMT5 FP8, Wan 2.1 VAE | Quality, 81 frames at 16 FPS, 30 steps split at step 15, CFG 3.5 |
+| `wan22_5b` | Existing verified TI2V 5B FP16, UMT5 FP8, Wan 2.2 VAE | Quality, 121 frames at 24 FPS, 20 steps, CFG 5 |
 
 LTX 13B is separate from LTX 2.3. HunyuanVideo **1.5** is separate from the original HunyuanVideo model and its older GGUF files. No GGUF checkpoint is substituted into a safetensors loader. Native ComfyUI supports the bundled H3, Hunyuan, and Wan paths; Kijai wrappers are not required for these graphs. Other wrapper workflows may still be selected through private runtime settings.
 
@@ -41,9 +41,9 @@ Restart ComfyUI after adding custom nodes, and restart the wrapper after updatin
 
 ## Controls and LoRAs
 
-H3 uses 24 FPS and `17k+5` frames. LTX uses `8k+1` frames. Wan and Hunyuan use `4k+1`. Hunyuan supports 16-pixel dimension alignment, including 1280×720; the other bundled models use 32-pixel alignment. Fixed schedules omit `$steps`, so Studio disables the step control. Fast/Boost requires a ready Fast workflow and its models. CFG distillation alone is not a four- or eight-step acceleration method.
+H3 uses 24 FPS, a `17k+5` frame grid (124, 243 or 362), and the native 1344×768 canvas; 1280×720 is invalid because 720 is not divisible by 32. LTX uses 121 frames (`8k+1`). Wan 2.2 14B uses 81 frames at 16 FPS; Wan 2.2 5B uses 121 frames at 24 FPS. Hunyuan uses 121 frames at 24 FPS. Hunyuan supports 16-pixel dimension alignment, including 1280×720; the other bundled models use 32-pixel alignment. Fixed schedules omit `$steps`, so Studio disables the step control. Fast/Boost requires a ready Fast workflow and its models. CFG distillation alone is not a four- or eight-step acceleration method.
 
-The H3 Fast graph explicitly loads the matching official eight-step FL2V turbo LoRA at strength 1. Other compatible, general-purpose style LoRAs can be connected in an operator-selected API export using ComfyUI's `LoraLoaderModelOnly` or the appropriate model-specific node. Its `lora_name` must be present in ComfyUI's loader choices before readiness passes. Arbitrary LoRAs are not injected across model families, and no adult-focused LoRA packs are bundled.
+Before submitting, `workflow_preflight.py` rejects the combinations that waste a render: a Wan 2.2 14B graph with the 5B VAE, wrong CFG, a non-15/15 split or the wrong frame rate/length; an H3 graph with `euler_ancestral`, a negative prompt, non-24 FPS or an off-grid frame count; and wrong sampler/VAE pairs for the other packs. The H3 Quality graph is 20 steps and does not load the turbo LoRA. The H3 Fast graph explicitly loads the matching official eight-step FL2V turbo LoRA at strength 1. Other compatible, general-purpose style LoRAs can be connected in an operator-selected API export using ComfyUI's `LoraLoaderModelOnly`; H3 style LoRAs must not patch the text encoder. Its `lora_name` must be present in ComfyUI's loader choices before readiness passes. Arbitrary LoRAs are not injected across model families, and no adult-focused LoRA packs are bundled.
 
 ## Provenance
 

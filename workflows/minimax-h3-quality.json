@@ -73,7 +73,7 @@
         0
       ],
       "scheduler": "simple",
-      "steps": "$steps",
+      "steps": 20,
       "denoise": 1
     }
   },
