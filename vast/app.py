@@ -20,8 +20,9 @@ import httpx
 import websockets
 from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from workflow_readiness import missing_requirements, fixed_controls
+from workflow_preflight import preflight_errors
 from creative_catalog import read_catalog, resolve_workflow, resolve_lora, usable_loras, lora_slots, lora_choices, assert_workflow_mode
 
 DATA = Path(os.environ.get('JOSHBOX_DATA_DIR', '/workspace/joshbox-data'))
@@ -71,6 +72,22 @@ class Settings(BaseModel):
     def valid_model(cls, value):
         if value not in MODELS: raise ValueError('Unknown model profile')
         return value
+
+    @model_validator(mode='after')
+    def native_defaults(self):
+        # Only fill fields the caller omitted. Explicit settings still win and
+        # are checked by the preflight rules below.
+        defaults = {
+            'minimax_h3': (1344, 768, 124, 24, 8 if self.mode == 'fast' else 20),
+            'wan22_14b': (1280, 720, 81, 16, 30),
+            'wan22_5b': (1280, 704, 121, 24, 20),
+            'hunyuan15': (1280, 720, 121, 24, 50),
+            'ltx13b': (768, 512, 121, 24, 8),
+        }
+        for key, value in zip(('width', 'height', 'frames', 'fps', 'steps'), defaults[self.model]):
+            if key not in self.model_fields_set:
+                setattr(self, key, value)
+        return self
 
 async def auth(request: Request):
     if len(TOKEN) < 32: raise HTTPException(503, 'Proxy authentication is not configured.')
@@ -128,6 +145,10 @@ async def workflow(settings, image):
         except Exception:
             raise HTTPException(503, 'Could not verify installed LoRAs with ComfyUI.')
     lora_values = resolve_lora(catalog, settings.model, settings.mode, graph, settings.lora_id, settings.lora_strength, installed)
+    # Model-native VAE, sampler, CFG, frame-grid and LoRA rules are enforced
+    # here, before ComfyUI is asked to render anything.
+    errors = preflight_errors(graph, settings.model, settings.mode, settings, lora_values)
+    if errors: raise HTTPException(422, ' '.join(errors))
     for key, value in fixed_controls(graph).items():
         if getattr(settings, key) != value:
             raise HTTPException(422, f'This workflow fixes {key} at {value}.')
@@ -285,9 +306,10 @@ async def capabilities():
             try:
                 graph = template_for(mode, model); text = json.dumps(graph)
                 missing = missing_requirements(graph, object_info)
+                invalid = preflight_errors(graph, model, mode)
                 controls = [key for key in ('width','height','frames','fps','steps','seed','negative','motion_bucket','motion_scale') if ('"$' + key + '"') in text]
-                modes[mode] = {'ready': not missing, 'missing': missing, 'fixed': fixed_controls(graph), 'controls': controls, 'h3': any(n['class_type']=='MiniMaxH3ImageToVideo' for n in graph.values())}
-                workflow_options.append({'id':'default','model':model,'mode':mode,'name':'Default '+mode.title(),'ready':not missing,'loras':usable_loras(catalog,model,mode,graph,object_info)})
+                modes[mode] = {'ready': not missing and not invalid, 'missing': missing, 'invalid': invalid, 'fixed': fixed_controls(graph), 'controls': controls, 'h3': any(n['class_type']=='MiniMaxH3ImageToVideo' for n in graph.values())}
+                workflow_options.append({'id':'default','model':model,'mode':mode,'name':'Default '+mode.title(),'ready':not missing and not invalid,'invalid':invalid,'loras':usable_loras(catalog,model,mode,graph,object_info)})
             except HTTPException: modes[mode] = {'ready': False, 'controls': []}
         profiles[model] = modes
     for entry in catalog['workflows']:
@@ -295,16 +317,19 @@ async def capabilities():
             graph=template_for(entry['mode'],entry['model'],entry['id'])
             missing=missing_requirements(graph,object_info)
             available_loras=usable_loras(catalog,entry['model'],entry['mode'],graph,object_info)
+            checked=graph
             if lora_slots(graph):
                 if not available_loras: missing.append('No registered, installed LoRA for this loader.')
                 else:
                     chosen=next(l for l in catalog['loras'] if l['id']==available_loras[0]['id'])
                     sample=json.loads(json.dumps(graph).replace('"$lora_name"',json.dumps(chosen['filename'])).replace('"$lora_strength"','1.0'))
                     missing=missing_requirements(sample,object_info)
+                    checked=sample
             controls=[key for key in ('width','height','frames','fps','steps','seed','negative','motion_bucket','motion_scale') if ('"$' + key + '"') in json.dumps(graph)]
-            workflow_options.append({'id':entry['id'],'name':entry['name'],'model':entry['model'],'mode':entry['mode'],'ready':not missing,'missing':missing,'loras':available_loras,'fixed':fixed_controls(graph),'controls':controls})
+            invalid=preflight_errors(checked,entry['model'],entry['mode'])
+            workflow_options.append({'id':entry['id'],'name':entry['name'],'model':entry['model'],'mode':entry['mode'],'ready':not missing and not invalid,'missing':missing,'invalid':invalid,'loras':available_loras,'fixed':fixed_controls(graph),'controls':controls})
         except HTTPException as exc:
-            workflow_options.append({'id':entry['id'],'name':entry['name'],'model':entry['model'],'mode':entry['mode'],'ready':False,'missing':[str(exc.detail)],'loras':[]})
+            workflow_options.append({'id':entry['id'],'name':entry['name'],'model':entry['model'],'mode':entry['mode'],'ready':False,'missing':[str(exc.detail)],'invalid':[],'loras':[]})
     return {'connected': True, 'profiles': profiles, 'workflows':workflow_options, 'modes': profiles['minimax_h3']}
 
 @app.post('/api/generate', dependencies=[Depends(auth)])
