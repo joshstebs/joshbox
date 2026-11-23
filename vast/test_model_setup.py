@@ -131,7 +131,7 @@ class ModelSetupTests(unittest.TestCase):
     def test_each_model_renders_concrete_image_prompt_seed_and_model_specific_settings(self):
         for model, frames, steps, fps, width, height in [
             ('minimax_h3',124,20,24,1344,768),('hunyuan15',121,50,24,1280,720),
-            ('ltx13b',97,8,24,768,512),('wan22_14b',81,20,16,1024,576)]:
+            ('ltx13b',121,8,24,768,512),('wan22_14b',81,30,16,1280,720)]:
             for mode, filename in CATALOG[model]['workflows'].items():
                 if model=='minimax_h3' and mode=='fast': steps=8
                 key='WORKFLOW_'+CATALOG[model]['env']+'_'+mode.upper()+'_PATH'
