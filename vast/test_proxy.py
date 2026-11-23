@@ -70,6 +70,20 @@ class ProxyTests(unittest.TestCase):
         # The identity is an identifier, never a credential.
         self.assertNotIn('token',json.dumps(body).lower())
 
+    def test_native_model_defaults(self):
+        base={'request_id':str(uuid4()),'owner_id':'test-owner','prompt':'A breeze through a forest','seed':42}
+        h3=proxy.Settings(**base)
+        self.assertEqual((h3.width,h3.height,h3.frames,h3.fps,h3.steps),(1344,768,124,24,20))
+        self.assertEqual(proxy.Settings(**base,mode='fast').steps,8)
+        wan=proxy.Settings(**base,model='wan22_14b')
+        self.assertEqual((wan.width,wan.height,wan.frames,wan.fps,wan.steps),(1280,720,81,16,30))
+        wan5=proxy.Settings(**base,model='wan22_5b')
+        self.assertEqual((wan5.width,wan5.height,wan5.frames,wan5.fps,wan5.steps),(1280,704,121,24,20))
+        hunyuan=proxy.Settings(**base,model='hunyuan15')
+        self.assertEqual((hunyuan.width,hunyuan.height,hunyuan.frames,hunyuan.fps,hunyuan.steps),(1280,720,121,24,50))
+        ltx=proxy.Settings(**base,model='ltx13b')
+        self.assertEqual((ltx.width,ltx.height,ltx.frames,ltx.fps,ltx.steps),(768,512,121,24,8))
+
     def test_grid_and_graph_mapping(self):
         settings=proxy.Settings(**self.settings())
         graph=asyncio.run(proxy.workflow(settings,'uploaded.png'))
