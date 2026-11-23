@@ -154,7 +154,7 @@ async def workflow(settings, image):
             raise HTTPException(422, f'This workflow fixes {key} at {value}.')
     h3 = any(n['class_type'] == 'MiniMaxH3ImageToVideo' for n in graph.values())
     if h3 and (settings.fps != 24 or (settings.frames - 5) % 17): raise HTTPException(422, 'Native H3 requires 24 FPS and a 17k+5 frame count (124, 243, or 362 for about 5, 10, or 15 seconds).')
-    grid = 16 if settings.model == 'hunyuan15' else 32
+    grid = 16 if settings.model in ('hunyuan15', 'wan22_14b') else 32
     if settings.width % grid or settings.height % grid: raise HTTPException(422, f'Dimensions must be multiples of {grid}.')
     if settings.model == 'ltx13b' and (settings.frames - 1) % 8:
         raise HTTPException(422, 'LTX requires an 8k+1 frame count.')
