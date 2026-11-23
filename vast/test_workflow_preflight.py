@@ -127,7 +127,7 @@ class PreflightTests(unittest.TestCase):
         }}
         errors = preflight_errors(turbo, "wan22_14b", "quality",
                                   settings(width=1280, height=720, frames=81, fps=16, steps=30))
-        self.assertTrue(any("needs 8 steps" in error for error in errors), errors)
+        self.assertTrue(any("needs 4 steps" in error for error in errors), errors)
         self.assertTrue(any("CFG must be 1.0" in error for error in errors), errors)
 
     def test_wan5_rejects_wrong_vae_rate_and_length(self):
