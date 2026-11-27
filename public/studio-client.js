@@ -2,7 +2,7 @@ import {consumeSSE,renderStatusLabel} from './sse.js';
 import {extractLastFrame} from './last-frame.js';
 import {suggestedPrompts,appendSuggestion} from './prompt-suggestions.js';
 import {buildVideoPrompt} from './prompt-builder.js';
-import {presets,dimensionsFor,stepsForMode} from './video-presets.js';
+import {presets,dimensionsFor,stepsForMode,workflowProfile,workflowSetupHint} from './video-presets.js';
 import {pollDelay,MAX_POLL_FAILURES,canPoll,MAX_AUTOMATIC_POLLS} from './job-state.js';
 
 const $=id=>document.getElementById(id);
@@ -14,7 +14,7 @@ function notice(text,error=false){const box=$(error?'error':'notice');box.textCo
 function log(message){state.logs.push('['+new Date().toLocaleTimeString()+'] '+message);state.logs=state.logs.slice(-150);$('executionLog').textContent=state.logs.join('\n');}
 async function api(url,options={}){const response=await fetch(url,{...options,cache:'no-store',signal:options.signal||AbortSignal.timeout(30000)});let value;try{value=await response.json();}catch{throw new Error('Sign in again or check your connection.');}if(!response.ok)throw new Error(value.error||value.detail||'The request failed.');return value;}
 function selectedWorkflow(mode=state.mode){return state.capabilities?.workflows?.find(w=>w.id===state.workflowId&&w.model===state.preset.model&&w.mode===mode);}
-function profile(mode=state.mode){return (mode===state.mode?selectedWorkflow(mode):null)||state.capabilities?.profiles?.[state.preset.model]?.[mode];}
+function profile(mode=state.mode){return workflowProfile(state.capabilities,state.preset.model,mode,mode===state.mode?state.workflowId:'default');}
 function renderCreativeOptions(){
   const options=(state.capabilities?.workflows||[]).filter(w=>w.model===state.preset.model&&w.mode===state.mode);
   if(!options.some(w=>w.id===state.workflowId)){state.workflowId='default';state.loraId='';}
@@ -29,7 +29,7 @@ function renderCreativeOptions(){
   for(const item of loras){const option=document.createElement('option');option.value=item.id;option.textContent=item.name;$('loraPicker').append(option);}
   $('loraPicker').value=state.loraId;$('loraPicker').disabled=state.busy||!loras.length;
   $('loraStrength').disabled=state.busy||!state.loraId;
-  $('workflowHint').textContent=!state.capabilities?.connected?'Connect a GPU to discover installed workflows and LoRAs.':!selected?.ready?'This workflow needs setup or installed model files.':loras.length?'Pick a registered LoRA and adjust its strength. The workflow must include a supported loader slot.':'This workflow has no adjustable LoRA slot; its built-in LoRAs remain unchanged.';
+  $('workflowHint').textContent=!state.capabilities?.connected?'Connect a GPU to discover installed workflows and LoRAs.':!profile()?.ready?workflowSetupHint(profile()):loras.length?'Pick a registered LoRA and adjust its strength. The workflow must include a supported loader slot.':'This workflow has no adjustable LoRA slot; its built-in LoRAs remain unchanged.';
 }
 function applyCapabilities(){
   renderCreativeOptions();
