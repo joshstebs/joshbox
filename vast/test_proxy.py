@@ -24,6 +24,19 @@ workflow_path = Path(TEMP.name)/'quality.json'
 workflow_path.write_text(json.dumps(GRAPH))
 os.environ['WORKFLOW_QUALITY_PATH'] = str(workflow_path)
 
+def fixture_object_info(graph):
+    from workflow_readiness import LOADER_KEYS
+    schema = {}
+    for node in graph.values():
+        inputs = schema.setdefault(node['class_type'], {'input': {'optional': {}}})['input']['optional']
+        for key, value in node['inputs'].items():
+            if key in LOADER_KEYS:
+                choices = inputs.setdefault(key, [[]])[0]
+                if value not in choices:
+                    choices.append(value)
+    return schema
+
+
 class Reply:
     def __init__(self,data): self.data=data; self.status_code=200
     def json(self): return self.data
@@ -37,6 +50,7 @@ class OutputStream:
 
 class ComfyFixture:
     submits=0
+    object_info=fixture_object_info(GRAPH)
     def __init__(self,*args,**kwargs): pass
     async def __aenter__(self): return self
     async def __aexit__(self,*args): pass
@@ -46,6 +60,7 @@ class ComfyFixture:
         self.__class__.last_graph=kwargs['json']['prompt']
         return Reply({'prompt_id':'fixture-prompt'})
     async def get(self,url,**kwargs):
+        if url.endswith('/object_info'): return Reply(self.object_info)
         if url.endswith('/system_stats'): return Reply({'devices':[{'name':'Test GPU fixture'}]})
         return Reply({'fixture-prompt':{'status':{'completed':True,'status_str':'success'},'outputs':{'9':{'videos':[{'filename':'result.mp4','type':'output','subfolder':'video'}]}}}})
     def stream(self,*args,**kwargs): return OutputStream()
@@ -72,12 +87,43 @@ class ProxyTests(unittest.TestCase):
 
     def test_grid_and_graph_mapping(self):
         settings=proxy.Settings(**self.settings())
-        graph=asyncio.run(proxy.workflow(settings,'uploaded.png'))
-        self.assertEqual(graph['1']['inputs']['image'],'uploaded.png')
-        self.assertEqual(graph['2']['inputs']['length'],124)
-        self.assertEqual(GRAPH['1']['inputs']['image'],'$image')
-        with self.assertRaises(proxy.HTTPException): asyncio.run(proxy.workflow(proxy.Settings(**self.settings(frames=120)),'image.png'))
-        with self.assertRaises(proxy.HTTPException): asyncio.run(proxy.workflow(proxy.Settings(**self.settings(fps=16)),'image.png'))
+        with patch.object(proxy.httpx, 'AsyncClient', ComfyFixture):
+            graph=asyncio.run(proxy.workflow(settings,'uploaded.png'))
+            self.assertEqual(graph['1']['inputs']['image'],'uploaded.png')
+            self.assertEqual(graph['2']['inputs']['length'],124)
+            self.assertEqual(GRAPH['1']['inputs']['image'],'$image')
+            with self.assertRaises(proxy.HTTPException): asyncio.run(proxy.workflow(proxy.Settings(**self.settings(frames=120)),'image.png'))
+            with self.assertRaises(proxy.HTTPException): asyncio.run(proxy.workflow(proxy.Settings(**self.settings(fps=16)),'image.png'))
+
+    def test_h3_ending_image_is_optional_and_uses_the_native_last_frame(self):
+        graph=json.loads((Path(__file__).parent.parent/'workflows/minimax-h3-quality.json').read_text())
+        info=fixture_object_info(graph)
+        info['MiniMaxH3ImageToVideo']['input']['optional']['last_frame']=['IMAGE']
+        with patch.object(proxy,'template_for',return_value=graph), patch.object(proxy,'installed_nodes',return_value=info):
+            settings=proxy.Settings(**self.settings())
+            normal=asyncio.run(proxy.workflow(settings,'start.png'))
+            ending=asyncio.run(proxy.workflow(settings,'start.png','end.png'))
+            self.assertNotIn('last_frame', normal['104']['inputs'])
+            self.assertNotIn('126', normal)
+            self.assertEqual(ending['104']['inputs']['last_frame'],['126',0])
+            self.assertEqual(ending['126']['inputs']['image'],'end.png')
+            self.assertEqual(ending['91']['inputs']['audio'],['23',0])
+            del info['MiniMaxH3ImageToVideo']['input']['optional']['last_frame']
+            with self.assertRaisesRegex(proxy.HTTPException,'lacks an ending-frame input'):
+                asyncio.run(proxy.workflow(settings,'start.png','end.png'))
+
+    def test_stale_weight_or_node_cannot_submit(self):
+        graph={**GRAPH,'4':{'class_type':'UNETLoader','inputs':{'unet_name':'missing.safetensors'}}}
+        info={**ComfyFixture.object_info,'UNETLoader':{'input':{'required':{'unet_name':[['other.safetensors']]}}}}
+        with patch.object(proxy, 'template_for', return_value=graph), patch.object(ComfyFixture, 'object_info', info), patch.object(proxy.httpx, 'AsyncClient', ComfyFixture):
+            settings=proxy.Settings(**self.settings())
+            with self.assertRaisesRegex(proxy.HTTPException, 'Model file: missing.safetensors'):
+                asyncio.run(proxy.workflow(settings,'uploaded.png'))
+            capability=proxy.graph_capability(graph,proxy.read_catalog(),'minimax_h3','quality',info)
+            self.assertFalse(capability['ready'])
+            del info['UNETLoader']
+            with self.assertRaisesRegex(proxy.HTTPException, 'Node: UNETLoader'):
+                asyncio.run(proxy.workflow(settings,'uploaded.png'))
 
     def test_sse_completion_is_saved_and_retries_do_not_resubmit(self):
         settings=self.settings(); headers={'Authorization':'Bearer '+os.environ['VIDEO_PROXY_TOKEN']}
@@ -96,6 +142,19 @@ class ProxyTests(unittest.TestCase):
                 retry=client.post('/api/generate',headers=headers,data={'settings':json.dumps(settings)})
                 self.assertEqual(retry.status_code,200);self.assertIn('event: completed',retry.text)
                 self.assertEqual(ComfyFixture.submits,1)
+
+    def test_second_owner_cannot_submit_on_same_gpu(self):
+        first='different-fixture-owner'
+        with patch.object(proxy.httpx,'AsyncClient',ComfyFixture), TestClient(proxy.app) as client:
+            proxy.DB.execute('INSERT INTO jobs VALUES (?,?,?,?)',(str(uuid4()),first,'running','{}'))
+            proxy.DB.commit()
+            try:
+                headers={'Authorization':'Bearer '+os.environ['VIDEO_PROXY_TOKEN']}
+                response=client.post('/api/generate',headers=headers,data={'settings':json.dumps(self.settings())},files={'image':('source.png',b'\x89PNG\r\n\x1a\nfixture','image/png')})
+                self.assertEqual(response.status_code,409)
+            finally:
+                proxy.DB.execute('DELETE FROM jobs WHERE owner=?',(first,))
+                proxy.DB.commit()
 
     def test_single_active_job_per_owner(self):
         owner='active-fixture-owner'

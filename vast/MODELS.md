@@ -7,8 +7,8 @@ JoshBox includes the following local image-to-video packs. Existing operator wor
 | `minimax_h3` | MiniMax H3 pruned INT8 FL2VA, Qwen3-VL NVFP4 encoder, video INT8 VAE, audio FP32 VAE | Quality; Fast with official FL2V eight-step turbo LoRA |
 | `ltx13b` | LTX-Video 0.9.8 13B distilled FP8 checkpoint, T5 XXL FP16, pinned official Lightricks nodes | Fast, fixed eight-step sigma schedule |
 | `hunyuan15` | HunyuanVideo 1.5 720p I2V CFG-distilled FP8, Qwen 2.5 VL FP8, ByT5, SigCLIP vision, Hunyuan 1.5 VAE | Quality, fixed 50 steps / CFG 1 / shift 7 |
-| `wan22_14b` | High- and low-noise I2V FP8 experts, UMT5 FP8, Wan 2.1 VAE | Quality, 20 steps split at step 10 |
-| `wan22_5b` | Existing verified TI2V 5B FP16, UMT5 FP8, Wan 2.2 VAE | Existing Quality graph |
+| `wan22_14b` | High- and low-noise I2V FP8 experts, UMT5 FP8, Wan 2.1 VAE | Quality with 30 default steps split at step 15. Fast uses the installed LightX2V pair. |
+| `wan22_5b` | Existing verified TI2V 5B FP16, UMT5 FP8, Wan 2.2 VAE | Quality, 1280×704 at 24 FPS, Wan 2.2 VAE |
 
 LTX 13B is separate from LTX 2.3. HunyuanVideo **1.5** is separate from the original HunyuanVideo model and its older GGUF files. No GGUF checkpoint is substituted into a safetensors loader. Native ComfyUI supports the bundled H3, Hunyuan, and Wan paths; Kijai wrappers are not required for these graphs. Other wrapper workflows may still be selected through private runtime settings.
 
@@ -41,7 +41,7 @@ Restart ComfyUI after adding custom nodes, and restart the wrapper after updatin
 
 ## Controls and LoRAs
 
-H3 uses 24 FPS and `17k+5` frames. LTX uses `8k+1` frames. Wan and Hunyuan use `4k+1`. Hunyuan supports 16-pixel dimension alignment, including 1280×720; the other bundled models use 32-pixel alignment. Fixed schedules omit `$steps`, so Studio disables the step control. Fast/Boost requires a ready Fast workflow and its models. CFG distillation alone is not a four- or eight-step acceleration method.
+H3 uses 24 FPS and `17k+5` frames. LTX uses `8k+1` frames. Wan and Hunyuan use `4k+1`. Hunyuan and Wan 14B use 16-pixel dimension alignment, including 1280×720. The other bundled models use 32-pixel alignment. See [the V3 preset and verification notes](../docs/JOSHBOX_V3.md) for the current values. Fixed schedules omit `$steps`, so Studio disables the step control. Fast/Boost requires a ready Fast workflow and its models. CFG distillation alone is not a four- or eight-step acceleration method.
 
 The H3 Fast graph explicitly loads the matching official eight-step FL2V turbo LoRA at strength 1. Other compatible, general-purpose style LoRAs can be connected in an operator-selected API export using ComfyUI's `LoraLoaderModelOnly` or the appropriate model-specific node. Its `lora_name` must be present in ComfyUI's loader choices before readiness passes. Arbitrary LoRAs are not injected across model families, and no adult-focused LoRA packs are bundled.
 

@@ -2,6 +2,8 @@
 
 # JoshBox — private AI video studio
 
+See [JoshBox V3 deployment, presets, and verification](docs/JOSHBOX_V3.md).
+
 The primary UI is now a dark, responsive single page written in vanilla HTML and JavaScript with Tailwind CSS via CDN. It is served at `/studio.html` on the existing private ChatGPT Site. The root redirects there after sign-in. The existing Sites server, D1 records, private R2 gallery, and authenticated media routes remain in place; the daily UI has no ComfyUI node graph.
 
 ## Current state

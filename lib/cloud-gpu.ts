@@ -1,3 +1,4 @@
+import {decimal} from './gpu-quotes.mts';
 import {bindings,ApiError} from './server';
 import {gcpInstanceUrl,vastInstanceUrl,actionAllowed,gcpRuntimeGuard,runtimeState,estimatedCostUsd,type ManagedProvider,type InstanceAction} from './instance-controls.mts';
 import {wifConfig,wifStsBody,requestOidcToken,type WifConfig} from './wif.mts';
@@ -5,6 +6,7 @@ import {wifConfig,wifStsBody,requestOidcToken,type WifConfig} from './wif.mts';
 type GpuStatus={
   provider:ManagedProvider;configured:boolean;name:string;status:string;hourlyUsd:number|null;
   zone?:string;machineType?:string;message?:string;
+  diskUsd?:number|null;diskSize?:number|null;uploadUsd?:number|null;downloadUsd?:number|null;
   startedAt?:string|null;autoStopAt?:string|null;maxRuntimeMinutes?:number;elapsedMinutes?:number;
   runtimeGuard?:ReturnType<typeof gcpRuntimeGuard>;startBlockedReason?:string;
   estimatedHourlyUsd?:number|null;estimatedCostUsd?:number;canStart?:boolean;canStop?:boolean;
@@ -79,7 +81,7 @@ async function gcpToken(json:string|null,request?:OidcRequest|null):Promise<stri
   const now=Math.floor(Date.now()/1000),enc=new TextEncoder();
   const header=b64url(enc.encode(JSON.stringify({alg:'RS256',typ:'JWT'})));
   const payload=b64url(enc.encode(JSON.stringify({iss:account.client_email,scope:'https://www.googleapis.com/auth/compute',aud:'https://oauth2.googleapis.com/token',iat:now,exp:now+900})));
-  const raw=account.private_key.replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\\s/g,'');
+  const raw=account.private_key.replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\s/g,'');
   let bytes:Uint8Array;
   try{bytes=Uint8Array.from(Array.from(atob(raw),ch=>ch.charCodeAt(0)));}catch{throw new ApiError('Google Cloud signing key is invalid.',503);}
   try{
@@ -114,11 +116,32 @@ async function providerFetch(url:string,init:RequestInit,provider:ManagedProvide
     throw new ApiError(`${label} did not respond in time. Try again in a moment.`,timeout?504:502);
   }
 }
-async function gcpRequest(action?:InstanceAction,request?:OidcRequest|null):Promise<Record<string,unknown>>{
+export async function gcpReadContext(request: OidcRequest) {
+  const config = gcpEnv();
+  if (!config || !hasGcpAuth(request)) return null;
+  gcpInstanceUrl(config.project, config.zone, config.name);
+  const token = await gcpToken(config.json, request);
+  const base = 'https://compute.googleapis.com/compute/v1/projects/' + config.project;
+  return {
+    zone: config.zone,
+    name: config.name,
+    target: config.project + '/' + config.zone + '/' + config.name,
+    async read<T>(path: string): Promise<T> {
+      const response = await fetch(base + (path ? '/' + path : ''), {
+        headers: {Authorization: 'Bearer ' + token}, redirect: 'error', cache: 'no-store',
+        signal: AbortSignal.timeout(6500),
+      });
+      if (!response.ok) throw new Error('Compute Engine lookup failed.');
+      return await response.json() as T;
+    },
+  };
+}
+
+export async function gcpRequest(action?:InstanceAction,request?:OidcRequest|null,requestId?:string):Promise<Record<string,unknown>>{
   const c=gcpEnv();if(!c)throw new ApiError('Google Cloud instance control is not configured.',503);
   let base:string;try{base=gcpInstanceUrl(c.project,c.zone,c.name);}catch{throw new ApiError('Google Cloud instance target is invalid.',503);}
   const token=await gcpToken(c.json,request);
-  const response=await providerFetch(base+(action?'/'+action:''),{method:action?'POST':'GET',headers:{Authorization:'Bearer '+token}},'gcp');
+  const response=await providerFetch(base+(action?'/'+action:'')+(requestId?'?'+new URLSearchParams({requestId}):''),{method:action?'POST':'GET',headers:{Authorization:'Bearer '+token}},'gcp');
   return checkedJson(response,'gcp');
 }
 async function vastRequest(action?:InstanceAction):Promise<Record<string,unknown>>{
@@ -167,6 +190,8 @@ export async function gpuStatus(provider:ManagedProvider,request?:OidcRequest|nu
     provider,configured:true,name:String(instance.label||'Vast.ai GPU'),status,hourlyUsd,
     startedAt:runtime.startedAt,autoStopAt:runtime.autoStopAt,maxRuntimeMinutes:limits.maxRuntimeMinutes,
     elapsedMinutes:status.toLowerCase()==='running'?runtime.elapsedMinutes:0,
+    diskUsd:decimal(instance.storage_total_cost),diskSize:decimal(instance.disk_space),
+    uploadUsd:decimal(instance.inet_up_cost),downloadUsd:decimal(instance.inet_down_cost),
     estimatedHourlyUsd:hourlyUsd,
     estimatedCostUsd:hourlyUsd!==null&&status.toLowerCase()==='running'?estimatedCostUsd(runtime.startedAt,Date.now(),hourlyUsd):0,
     canStart:actionAllowed('vast','start',status),canStop:actionAllowed('vast','stop',status),

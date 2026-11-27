@@ -9,6 +9,7 @@ const stub = (body: unknown, status = 200) => ({
 });
 
 async function stubApi(page: Page) {
+  await page.route('**/api/gpu-quotes', route => route.fulfill(stub({offers:[], notices:{}, currentVast:null})));
   await page.route('**/api/studio', route => route.fulfill(stub({
     characters: [],
     jobs: [],
@@ -37,11 +38,64 @@ const viewportOf = (testInfo: { project: { use: { viewport?: { width: number; he
 
 test.beforeEach(async ({ page }) => { await stubApi(page); });
 
-test('studio renders from local compiled CSS with no third-party requests', async ({ page }) => {
+test('quote, consent and verified H3 inputs work together', async ({ page }) => {
+  const quote={id:'gcp-demo',provider:'gcp',target:true,name:'g2-standard-16 · NVIDIA L4',location:'us-central1-a',vramGiB:24,ramGiB:64,vcpus:16,
+    hourlyUsd:0.72,computeUsd:0.62,diskUsd:0.1,diskSize:160,quota:'pass',source:'Test catalog',availability:'Quotas pass.',
+    reliability:'Capacity unverified.',checkedAt:new Date().toISOString(),downloadUsd:0,uploadUsd:0.1};
+  let powerRequests=0;
+  await page.route('**/api/gpu-quotes', route=>route.fulfill(stub({offers:[quote],notices:{}})));
+  await page.route('**/api/instances**', route=>{
+    if(route.request().method()==='POST')powerRequests++;
+    return route.fulfill(stub({provider:'gcp',configured:true,name:'Test VM',status:'TERMINATED',
+      canStart:true,canStop:false,autoPower:{hourlyUsd:0.9, minutes:45}}));
+  });
+  const quality={id:'default',name:'Verified H3',model:'minimax_h3',mode:'quality',ready:true,
+    controls:['width','height','frames','steps','seed'],fixed:{fps:24},endFrame:true};
+  await page.route('**/api/connection**', route=>route.fulfill(stub({
+    connected:true,workflows:[quality,{...quality,model:'wan22_14b',ready:false}],
+  })));
+  await page.route('**/api/generate', route=>route.fulfill(stub({error:'Mock provider stopped before rendering.'},422)));
+  await openWithProvider(page,'gcp');
+  await page.getByText('Compare GPU prices',{exact:true}).click();
+  await expect(page.locator('#gpuOffers')).toContainText('24 GiB VRAM');
+  await expect(page.locator('#generationCost')).toContainText('USD');
+  await expect(page.locator('#quickPicks button')).toHaveCount(1);
+  await expect(page.locator('#endingFrameField')).toBeVisible();
+  await expect(page.locator('#startInstance')).toBeEnabled();
+  page.once('dialog', async dialog=>{
+    expect(dialog.message()).toContain('Hourly limit $0.9000/hr');
+    await dialog.dismiss();
+  });
+  await page.locator('#startInstance').click();
+  expect(powerRequests).toBe(0);
+
+  await page.locator('#positivePrompt').fill('A person turns toward the light.');
+  await page.locator('#promptBuilder summary').press('Enter');
+  await expect(page.locator('#promptBuilder')).toHaveAttribute('open','');
+  await page.locator('#formatCurrentPrompt').click();
+  await expect(page.locator('#builderPreview')).toContainText('overall_soundscape: N/A');
+  await expect(page.locator('#positivePrompt')).toHaveValue('A person turns toward the light.');
+  await page.locator('#builderApply').click();
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jS4sAAAAASUVORK5CYII=','base64');
+  await page.locator('#sourceImage').setInputFiles({name:'start.png',mimeType:'image/png',buffer:png});
+  await page.locator('#endingFrame').setInputFiles({name:'end.png',mimeType:'image/png',buffer:png});
+  await page.locator('#adultOnly').check();
+  const [submitted]=await Promise.all([
+    page.waitForRequest(request=>new URL(request.url()).pathname==='/api/generate', {timeout:5000}),
+    page.locator('#generate').press('Enter'),
+  ]);
+  const body=submitted.postDataBuffer()?.toString() ?? '';
+  expect(body).toContain('name="end_image"');
+  expect(body).toContain('"model":"minimax_h3"');
+  expect(body).toContain('"width":1344,"height":768,"frames":124,"fps":24,"steps":20');
+  expect(body).toContain('integrated_multimodal_description');
+});
+
+test('studio renders from local compiled CSS with no third-party requests', async ({ page, baseURL }) => {
   const external: string[] = [];
   page.on('request', request => {
     const url = request.url();
-    if (!url.startsWith('http://127.0.0.1:4173')) external.push(url);
+    if (!baseURL || new URL(url).origin !== new URL(baseURL).origin) external.push(url);
   });
   await page.goto('/studio.html');
   await expect(page.locator('.app-wrap')).toBeVisible();

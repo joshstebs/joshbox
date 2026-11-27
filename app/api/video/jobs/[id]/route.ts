@@ -3,6 +3,7 @@ import {MediaBudgetUnavailable} from '@/lib/media-budget.mts';
 import {and,eq,or,lt} from 'drizzle-orm';
 import {getDb} from '@/db';
 import {jobs} from '@/db/schema';
+import {stopSavedGpuSession} from '@/lib/gpu-session';
 import {owner,fail,ApiError,visibleJob} from '@/lib/server';
 import {videoProxy,videoJobProvider} from '@/lib/video-proxy';
 import {isExpired,statusFromRemote,isTerminal,STOP_GUARD_MS} from '@/lib/job-state.mts';
@@ -12,9 +13,12 @@ export const dynamic='force-dynamic';
 export const maxDuration=300;
 type Remote={status:string;node?:string;step?:number;total?:number;message?:string;logs?:{time:number;message:string}[];media?:{kind:string;filename:string;index:number}[]};
 const GONE='The GPU no longer has this job. Start a new generation.';
-export async function GET(_request:Request,{params}:{params:Promise<{id:string}>}){try{
+export async function GET(httpRequest:Request,{params}:{params:Promise<{id:string}>}){try{
   const userId=await owner(),{id}=await params,db=getDb(),scope=and(eq(jobs.id,id),eq(jobs.userId,userId));let job=await db.select().from(jobs).where(scope).get();if(!job)throw new ApiError('Video job not found.',404);const provider=videoJobProvider(job.remoteId,id);if(!provider)throw new ApiError('Video job not found.',404);
-  if(isTerminal(job.status))return Response.json(visibleJob(job),{headers:{'Cache-Control':'no-store'}});
+  if(isTerminal(job.status)){
+    if(job.status==='complete'&&provider==='gcp')await stopSavedGpuSession(userId,id,httpRequest).catch(()=>false);
+    return Response.json(visibleJob(job),{headers:{'Cache-Control':'no-store'}});
+  }
   // A job whose wrapper receipts are gone can never resolve. Fail it so the
   // unique active-job index releases instead of locking the account.
   if(isExpired(job.status,job.updatedAt)||isExpired(job.status,job.createdAt,Date.now(),STOP_GUARD_MS)){
@@ -44,6 +48,7 @@ export async function GET(_request:Request,{params}:{params:Promise<{id:string}>
     }
     await db.update(jobs).set({status:'running',message:'Your video is ready on the GPU but could not be copied to the private gallery. Keep it running and refresh to retry saving.',updatedAt:Date.now()}).where(scope);throw new ApiError('Saving the video failed. Keep the GPU running and refresh to retry.',502);}
   }else{const status=statusFromRemote(remote.status);job={...job,status,message:remote.message??null};await db.update(jobs).set({status,message:job.message,updatedAt:Date.now()}).where(scope);}
+  if(job.status==='complete'&&provider==='gcp')await stopSavedGpuSession(userId,id,httpRequest).catch(()=>false);
   return Response.json({...visibleJob(job),node:remote.node,step:remote.step,total:remote.total,logs:remote.logs},{headers:{'Cache-Control':'no-store'}});
 }catch(e){return fail(e);}}
 

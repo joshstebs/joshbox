@@ -16,6 +16,10 @@ ALLOWED_MODES = {'fast','quality'}
 LORA_NODES = {'LoraLoader','LoraLoaderModelOnly','LoraLoaderModelOnlyAdvanced'}
 
 
+def fast_only_filename(filename):
+    return bool(filename and re.search(r'm3[ _.-]*v1|(?:lightx2v|turbo).*step|step.*(?:lightx2v|turbo)', filename, re.I))
+
+
 def _modes(entry):
     """Optional per-entry mode scope. Absent means every mode is allowed.
 
@@ -24,11 +28,12 @@ def _modes(entry):
     """
     raw = entry.get('modes')
     if raw is None:
-        return set(ALLOWED_MODES)
-    if (not isinstance(raw, list) or not raw or len(raw) > 2
-            or any(m not in ALLOWED_MODES for m in raw)):
+        allowed = set(ALLOWED_MODES)
+    elif not isinstance(raw, list) or not raw or len(raw) > 2 or any(m not in ALLOWED_MODES for m in raw):
         raise ValueError('Invalid modes list.')
-    return set(raw)
+    else:
+        allowed = set(raw)
+    return allowed & {'fast'} if fast_only_filename(entry['filename']) else allowed
 
 
 def read_catalog():
@@ -85,8 +90,10 @@ def _mode_scoped(catalog, model, mode):
 
 def assert_workflow_mode(catalog, graph, model, mode):
     """Reject a graph that bakes in a LoRA scoped to a different mode."""
-    baked = {node.get('inputs', {}).get('lora_name')
-             for node in graph.values() if node.get('class_type') in LORA_NODES}
+    baked = {node['inputs']['lora_name'] for node in graph.values()
+             if node.get('class_type') in LORA_NODES and isinstance(node.get('inputs', {}).get('lora_name'), str)}
+    if mode != 'fast' and any(fast_only_filename(filename) for filename in baked):
+        raise HTTPException(422, 'This acceleration LoRA is approved for Fast mode only.')
     for entry in catalog['loras']:
         if entry['filename'] in baked and mode not in _modes(entry):
             allowed = ', '.join(sorted(_modes(entry)))
@@ -128,6 +135,11 @@ def resolve_lora(catalog, model, mode, graph, lora_id, strength, installed=None)
 def usable_loras(catalog, model, mode, graph, object_info):
     if not lora_slots(graph):
         return []
-    choices = lora_choices(object_info)
-    return [{'id': l['id'], 'name': l['name']} for l in _mode_scoped(catalog, model, mode)
-            if l['filename'] in choices]
+    slots = {node['class_type'] for node in graph.values()
+             if node['inputs'].get('lora_name') == '$lora_name'}
+    common = None
+    for kind in slots:
+        installed = lora_choices({kind: object_info.get(kind, {})})
+        common = installed if common is None else common & installed
+    return [{'id': entry['id'], 'name': entry['name']} for entry in _mode_scoped(catalog, model, mode)
+            if entry['filename'] in (common or set())]

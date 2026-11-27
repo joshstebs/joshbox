@@ -1,17 +1,19 @@
 import {checkPrivateMediaWritable} from '@/lib/storage';
 import {MediaBudgetUnavailable} from '@/lib/media-budget.mts';
 import {z} from 'zod';
+import videoProfiles from '@/public/video-profiles.json';
 import {and,eq} from 'drizzle-orm';
 import {getDb} from '@/db';
 import {jobs} from '@/db/schema';
 import {owner,fail,ApiError} from '@/lib/server';
 import {videoProxy,videoJobRemoteId,remoteProvider} from '@/lib/video-proxy';
+import {claimGpuSession} from '@/lib/gpu-session';
 import {decidePriorJob,type PriorJobDecision} from '@/lib/job-state.mts';
 // Vercel buffers the whole multipart body inside the function, and the platform
 // rejects bodies above ~4.5 MB before our handler runs. Keep the cap below that
 // so the user gets a real message instead of a platform error page.
 const MAX_UPLOAD_BYTES=4_000_000;
-const schema=z.object({request_id:z.string().uuid(),provider:z.enum(['default','gcp','vast']).default('default'),workflow_id:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/).default('default'),lora_id:z.string().regex(/^[a-z0-9_-]{0,64}$/).default(''),lora_strength:z.number().min(0).max(2).default(1),model:z.enum(['minimax_h3','wan22_14b','wan22_5b','ltx13b','hunyuan15']).default('minimax_h3'),prompt:z.string().trim().min(8).max(3000),negative:z.string().max(1500).default(''),mode:z.enum(['quality','fast']),width:z.number().int().min(256).max(2048),height:z.number().int().min(256).max(2048),frames:z.number().int().min(5).max(362),fps:z.number().int().min(1).max(60),steps:z.number().int().min(1).max(100),motion_bucket:z.number().int().min(0).max(255),motion_scale:z.number().min(0).max(10),seed:z.number().int().min(0).max(2147483647),extend_job_id:z.string().uuid().optional(),extend_index:z.number().int().min(0).max(7).optional()});
+const schema=z.object({request_id:z.string().uuid(),provider:z.enum(['default','gcp','vast']).default('default'),workflow_id:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/).default('default'),lora_id:z.string().regex(/^[a-z0-9_-]{0,64}$/).default(''),lora_strength:z.number().min(0).max(2).default(1),model:z.string().refine(value=>videoProfiles.some(profile=>profile.model===value)).default('minimax_h3'),prompt:z.string().trim().min(8).max(3000),negative:z.string().max(1500).default(''),mode:z.enum(['quality','fast']),width:z.number().int().min(256).max(2048),height:z.number().int().min(256).max(2048),frames:z.number().int().min(5).max(362),fps:z.number().int().min(1).max(60),steps:z.number().int().min(1).max(100),motion_bucket:z.number().int().min(0).max(255),motion_scale:z.number().min(0).max(10),seed:z.number().int().min(0).max(2147483647),extend_job_id:z.string().uuid().optional(),extend_index:z.number().int().min(0).max(7).optional(),auto_session_id:z.string().uuid().optional()});
 const PROVIDER_LABELS:Record<string,string>={gcp:'Google Cloud',vast:'Vast.ai',default:'the default GPU'};
 type ConflictDetails={decision:PriorJobDecision;provider:string;hasExtend:boolean;hasImage:boolean;priorStatus:string|null;priorProvider:string|null};
 // Sanitized diagnostics only: provider, whether the upload/extend is present,
@@ -25,6 +27,10 @@ export async function POST(request:Request){try{
   if(Number(request.headers.get('content-length'))>MAX_UPLOAD_BYTES+400_000)throw new ApiError('Choose an image smaller than 4 MB.',413);
   const form=await request.formData();const raw=form.get('settings');if(typeof raw!=='string'||raw.length>16000)throw new ApiError('Check the generation settings.');
   const input=schema.parse(JSON.parse(raw));const image=form.get('image');if(!(image instanceof File)||image.size>MAX_UPLOAD_BYTES||image.size<12)throw new ApiError('Choose a PNG, JPG, or WebP image smaller than 4 MB.',413);
+  const ending=form.get('end_image');
+  if(ending!==null&&(!(ending instanceof File)||ending.size<12||image.size+ending.size>MAX_UPLOAD_BYTES)){
+    throw new ApiError('Starting and ending images must total 4 MB or less.',413);
+  }
   const remoteId=videoJobRemoteId(input.provider,input.request_id);const db=getDb(),scope=and(eq(jobs.id,input.request_id),eq(jobs.userId,userId));
   if(input.extend_job_id){const parent=await db.select().from(jobs).where(and(eq(jobs.id,input.extend_job_id),eq(jobs.userId,userId))).get();if(parent?.status!=='complete'||JSON.parse(parent.media)[input.extend_index??0]?.kind!=='video')throw new ApiError('Choose a saved video from your own gallery.',404);}
   const prior=await db.select().from(jobs).where(scope).get();
@@ -54,7 +60,15 @@ export async function POST(request:Request){try{
     if(decision==='reclaim')await db.update(jobs).set(attempt).where(scope);
     else await db.insert(jobs).values({id:input.request_id,userId,kind:'video',media:'[]',createdAt:Date.now(),...attempt});
   }catch{throw new ApiError('An active generation already exists. Check its status before starting another.',409);}
-  const body=new FormData();body.set('settings',JSON.stringify({...input,owner_id:userId}));body.set('image',image);
+  try {
+    await claimGpuSession(userId,input.provider,input.auto_session_id,input.request_id,request);
+  } catch(error) {
+    await db.update(jobs).set({status:'failed',message:'The GPU session could not be claimed.',updatedAt:Date.now()}).where(scope);
+    throw error;
+  }
+  const upstreamSettings={...input,auto_session_id:undefined,owner_id:userId};
+  const body=new FormData();body.set('settings',JSON.stringify(upstreamSettings));body.set('image',image);
+  if(ending instanceof File)body.set('end_image',ending);
   try{
     const response=await videoProxy('api/generate',{method:'POST',body},true,input.provider);
     if(!response.headers.get('content-type')?.includes('text/event-stream'))throw new ApiError('The video proxy did not acknowledge the generation.',502);

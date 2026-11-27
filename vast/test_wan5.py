@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from install_wan5_workflow import install
-from test_proxy import proxy
+from test_proxy import proxy, fixture_object_info
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -47,7 +47,8 @@ class Wan5Tests(unittest.TestCase):
             self.assertEqual(before, env.read_bytes())
 
     def test_image_mapping_is_accepted_and_fast_stays_unconfigured(self):
-        with patch.dict(os.environ, {'WORKFLOW_WAN5_QUALITY_PATH': str(ROOT / 'workflows/wan22-5b-quality.json'), 'WORKFLOW_WAN5_FAST_PATH': ''}):
+        path=ROOT / 'workflows/wan22-5b-quality.json'
+        with patch.dict(os.environ, {'WORKFLOW_WAN5_QUALITY_PATH':str(path),'WORKFLOW_WAN5_FAST_PATH':''}), patch.object(proxy,'installed_nodes',return_value=fixture_object_info(json.loads(path.read_text()))):
             graph = asyncio.run(proxy.workflow(proxy.Settings(request_id='00000000-0000-0000-0000-000000000001', owner_id='fixture', prompt='A forest breeze', model='wan22_5b', frames=121, seed=42), 'uploaded.png'))
             self.assertEqual(graph['56']['inputs']['image'], 'uploaded.png')
             self.assertEqual(graph['55']['inputs']['start_image'], ['56', 0])
