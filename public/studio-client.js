@@ -458,6 +458,12 @@ async function refreshGpuQuotes(){
       const cost=document.createElement('small');cost.dataset.quoteId=offer.id;
       item.append(title,specs,rate,cost,availability,source);
       if(offer.provider==='vast'){
+        if(offer.marketSample){
+          const sample=document.createElement('small');
+          sample.textContent='Lower median in this search · '+moneyRate(offer.marketSample.lowerMedianUsd)+
+            ' USD · '+offer.marketSample.hosts+' hosts with this GPU and VRAM';
+          item.append(sample);
+        }
         const network=document.createElement('small');
         network.textContent=offer.downloadUsd==null||offer.uploadUsd==null?'Transfer rates unavailable.':
           'Transfer USD/GB · '+money(offer.downloadUsd)+' in · '+money(offer.uploadUsd)+' out';

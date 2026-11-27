@@ -1,6 +1,6 @@
 
 import {gcpReadContext, gpuStatus} from './cloud-gpu';
-import {decimal, skuRate, spotQuota, vastQuote, type GpuQuote} from './gpu-quotes.mts';
+import {decimal, shortlistVastOffers, skuRate, spotQuota, type GpuQuote} from './gpu-quotes.mts';
 
 // Google SKU group: Spot Preemptible G2 VMs. Only these regional prices are mapped.
 const regions: Record<string, [string, string, string]> = {
@@ -113,17 +113,17 @@ export async function vastQuotes() {
   if (!key) return {offers: [], message: 'Configure a search-only Vast.ai API key.'};
   const diskSize = decimal(process.env.VAST_QUOTE_DISK_GB) ?? 160;
   const checkedAt = new Date().toISOString();
-  const body = await providerJson<{offers?: Record<string, unknown>[]}>('https://console.vast.ai/api/v0/bundles/', {
+  const body = await providerJson<{offers?: unknown[]}>('https://console.vast.ai/api/v0/bundles/', {
     method: 'POST',
     headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'},
     body: JSON.stringify({
-      type: 'ondemand', limit: 12, order: [['dph_total', 'asc']], allocated_storage: diskSize,
+      type: 'ondemand', limit: 48, order: [['dph_total', 'asc']], allocated_storage: diskSize,
       verified: {eq: true}, rentable: {eq: true}, rented: {eq: false}, num_gpus: {eq: 1},
       gpu_ram: {gte: 23000}, cpu_ram: {gte: 32000}, disk_space: {gte: diskSize}, reliability: {gte: 0.95}, duration: {gte: 5400},
     }),
   });
   if (!Array.isArray(body.offers)) throw new Error('Vast.ai returned no offer list.');
-  const offers = body.offers.map(item => item && typeof item === 'object' ? vastQuote(item, diskSize, checkedAt) : null).filter(offer => offer !== null).slice(0, 5);
+  const offers = shortlistVastOffers(body.offers.slice(0, 48), diskSize, checkedAt);
   return {offers, message: offers.length ? '' : 'No matching verified Vast.ai offers were returned.'};
 }
 

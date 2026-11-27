@@ -43,7 +43,9 @@ test('quote, consent and verified H3 inputs work together', async ({ page }) => 
     hourlyUsd:0.72,computeUsd:0.62,diskUsd:0.1,diskSize:160,quota:'pass',source:'Test catalog',availability:'Quotas pass.',
     reliability:'Capacity unverified.',checkedAt:new Date().toISOString(),downloadUsd:0,uploadUsd:0.1};
   let powerRequests=0;
-  await page.route('**/api/gpu-quotes', route=>route.fulfill(stub({offers:[quote],notices:{}})));
+  const vastQuote={...quote,id:'vast-demo',provider:'vast',target:false,name:'RTX 4090',hourlyUsd:0.60,
+    marketSample:{lowerMedianUsd:0.68,hosts:4}};
+  await page.route('**/api/gpu-quotes', route=>route.fulfill(stub({offers:[quote,vastQuote],notices:{}})));
   await page.route('**/api/instances**', route=>{
     if(route.request().method()==='POST')powerRequests++;
     return route.fulfill(stub({provider:'gcp',configured:true,name:'Test VM',status:'TERMINATED',
@@ -58,6 +60,9 @@ test('quote, consent and verified H3 inputs work together', async ({ page }) => 
   await openWithProvider(page,'gcp');
   await page.getByText('Compare GPU prices',{exact:true}).click();
   await expect(page.locator('#gpuOffers')).toContainText('24 GiB VRAM');
+  const vastCard=page.locator('.gpu-offer').filter({hasText:'RTX 4090'});
+  await expect(vastCard).toContainText('$0.6000/hr USD');
+  await expect(vastCard).toContainText('Lower median in this search · $0.6800/hr USD · 4 hosts');
   await expect(page.locator('#generationCost')).toContainText('USD');
   await expect(page.locator('#quickPicks button')).toHaveCount(1);
   await expect(page.locator('#endingFrameField')).toBeVisible();

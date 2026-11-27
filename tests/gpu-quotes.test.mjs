@@ -1,7 +1,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {skuRate, spotQuota, vastQuote} from '../lib/gpu-quotes.mts';
+import {shortlistVastOffers, skuRate, spotQuota, vastQuote} from '../lib/gpu-quotes.mts';
 import {estimateGeneration} from '../public/generation-cost.js';
 
 test('catalog accepts one current USD unit price and rejects incompatible terms', () => {
@@ -37,6 +37,36 @@ test('Vast comparison uses published storage-inclusive prices and filters unrent
   assert.match(quote.reliability,/99.4% host/);
   assert.equal(vastQuote({...offer,rented:true},160,quote.checkedAt),null);
   assert.equal(vastQuote({...offer,cpu_ram:20000},160,quote.checkedAt),null);
+});
+
+const marketOffer = (id, machineId, price, gpuName = 'RTX 4090', vram = 24576) => ({
+  id, machine_id: machineId, gpu_name: gpuName, gpu_ram: vram, verification:'verified', rentable:true,
+  rented:false, num_gpus:1, cpu_cores_effective:8, cpu_ram:65536, disk_space:220,
+  dph_total:price, storage_total_cost:0.08, reliability:0.994,
+});
+
+test('Vast shortlist includes different GPU profiles and samples the cheapest listing per known machine', () => {
+  const checkedAt = '2026-11-27T20:00:00Z';
+  const quotes = shortlistVastOffers([
+    marketOffer(2,11,0.41), marketOffer(3,11,0.44), marketOffer(4,12,0.49,' RTX  4090 '),
+    marketOffer(5,13,0.52), marketOffer(6,14,0.57), marketOffer(1,11,0.40),
+    marketOffer(7,15,0.63,'RTX 4090',32768), marketOffer(8,16,0.66,'RTX 4090 D'),
+    marketOffer(9,17,0.70,'RTX 5090',32768), {...marketOffer(10,18,0.48),rented:true}, null,
+  ],160,checkedAt);
+  assert.deepEqual(quotes.map(q => q.id), ['vast-1','vast-4','vast-7','vast-8','vast-9']);
+  assert.deepEqual(quotes[0].marketSample, {lowerMedianUsd:0.49, hosts:4});
+  assert.equal(quotes[0].hourlyUsd,0.40);
+  assert.equal(quotes[0].checkedAt,checkedAt);
+  assert.equal(quotes[2].marketSample,undefined);
+});
+
+test('Vast listings with unknown machine IDs do not contribute to the host sample', () => {
+  const quotes = shortlistVastOffers([
+    marketOffer(1,21,0.41), marketOffer(2,'21',0.42), marketOffer(3,22,0.49),
+    marketOffer(4,undefined,0.52), marketOffer(5,0,0.55), marketOffer(4,undefined,0.58),
+  ],160,'2026-11-27T20:00:00Z');
+  assert.deepEqual(quotes.map(q => q.id), ['vast-1','vast-3','vast-4','vast-5']);
+  assert.ok(quotes.every(q => q.marketSample === undefined));
 });
 
 test('estimated per-video cost includes warmup, saving, disk share and separately priced traffic', () => {
