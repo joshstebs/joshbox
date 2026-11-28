@@ -20,8 +20,9 @@ import httpx
 import websockets
 from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from workflow_readiness import missing_requirements, fixed_controls
+from workflow_preflight import preflight_errors
 from creative_catalog import read_catalog, resolve_workflow, resolve_lora, usable_loras, lora_slots, lora_choices, assert_workflow_mode
 
 DATA = Path(os.environ.get('JOSHBOX_DATA_DIR', '/workspace/joshbox-data'))
@@ -39,7 +40,10 @@ TOKEN = os.environ.get('VIDEO_PROXY_TOKEN', '')
 tasks: dict[str, asyncio.Task] = {}
 # ltx23 is intentionally absent: there is no shipped workflow or model pack for
 # it, so accepting it produced a guaranteed 503 after validation.
-MODELS = {'minimax_h3': 'MINIMAX', 'wan22_14b': 'WAN14', 'wan22_5b': 'WAN5', 'ltx13b': 'LTX13', 'hunyuan15': 'HUNYUAN15'}
+VIDEO_PROFILES = {p['model']: p for p in json.loads(
+    (Path(__file__).resolve().parent.parent / 'public' / 'video-profiles.json').read_text(encoding='utf-8')
+)}
+MODELS = {model: preset['env'] for model, preset in VIDEO_PROFILES.items()}
 
 class Settings(BaseModel):
     request_id: UUID
@@ -59,6 +63,24 @@ class Settings(BaseModel):
     motion_bucket: int = Field(default=127, ge=0, le=255)
     motion_scale: float = Field(default=1, ge=0, le=10)
     seed: int = Field(ge=0, le=2147483647)
+
+    @model_validator(mode='after')
+    def native_defaults(self):
+        # Only omitted values are filled from the shared V3 preset registry.
+        profile = VIDEO_PROFILES.get(self.model)
+        if profile is None:
+            return self
+        mode = profile['profiles'].get(self.mode)
+        if mode is None:
+            return self
+        canvas = mode['canvas']
+        defaults = {'width': canvas[0], 'height': canvas[1],
+                    'frames': profile['frames'], 'fps': profile['fps'],
+                    'steps': mode['steps']}
+        for key, value in defaults.items():
+            if key not in self.model_fields_set:
+                setattr(self, key, value)
+        return self
 
     @field_validator('mode')
     @classmethod
@@ -110,36 +132,84 @@ def template_for(mode, model='minimax_h3', workflow_id='default'):
     if '"$prompt"' not in text or '"$image"' not in text: raise HTTPException(503, 'Map the workflow prompt and starting image inputs first.')
     return graph
 
-async def workflow(settings, image):
+async def installed_nodes(client):
+    try:
+        response = await client.get(COMFY + '/object_info')
+        response.raise_for_status()
+        return response.json()
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(503, 'Could not verify installed nodes and weights with ComfyUI.')
+
+
+def supports_end_frame(object_info):
+    schema = object_info.get('MiniMaxH3ImageToVideo', {}).get('input', {}) if isinstance(object_info, dict) else {}
+    return any('last_frame' in schema.get(group, {}) for group in ('required', 'optional'))
+
+
+def graph_capability(graph, catalog, model, mode, object_info):
+    assert_workflow_mode(catalog, graph, model, mode)
+    missing = missing_requirements(graph, object_info)
+    invalid = preflight_errors(graph, model, mode)
+    loras = usable_loras(catalog, model, mode, graph, object_info)
+    requires_lora = lora_slots(graph)
+    if requires_lora and not loras:
+        missing.append('No compatible installed LoRA for this loader.')
+    text = json.dumps(graph)
+    keys = ('width','height','frames','fps','steps','seed','negative','motion_bucket','motion_scale')
+    profile = VIDEO_PROFILES[model]['profiles'].get(mode, {})
+    return {
+        'ready': not missing and not invalid, 'missing': missing, 'invalid': invalid, 'fixed': fixed_controls(graph),
+        'controls': [key for key in keys if json.dumps('$' + key) in text],
+        'h3': any(n['class_type'] == 'MiniMaxH3ImageToVideo' for n in graph.values()),
+        'requiresLora': requires_lora, 'loras': loras,
+        'stepRange': profile.get('stepRange') if json.dumps('$half_steps') in text else None,
+        'endFrame': json.dumps('$end_image') in text and supports_end_frame(object_info),
+    }
+
+
+async def workflow(settings, image, end_image=None):
     graph = template_for(settings.mode, settings.model, settings.workflow_id)
+    end_nodes = {key for key, node in graph.items()
+                 if node['class_type'] == 'LoadImage' and node['inputs'].get('image') == '$end_image'}
+    if end_image and not end_nodes:
+        raise HTTPException(422, 'The selected workflow does not support an ending frame.')
+    if not end_image and end_nodes:
+        graph = copy.deepcopy(graph)
+        for key in end_nodes:
+            del graph[key]
+        for node in graph.values():
+            last = node['inputs'].get('last_frame')
+            if isinstance(last, list) and len(last) == 2 and last[0] in end_nodes:
+                del node['inputs']['last_frame']
     catalog = read_catalog()
     # A Fast-only LoRA (M3_V1/turbo family) must never be served by Quality,
     # including when the operator baked it into the graph instead of a slot.
     assert_workflow_mode(catalog, graph, settings.model, settings.mode)
-    installed = None
-    if settings.lora_id:
-        # Async on purpose: this runs inside the event loop that also streams
-        # job status, so a blocking client would stall progress updates.
-        try:
-            async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
-                response = await client.get(COMFY + '/object_info')
-                response.raise_for_status()
-                installed = lora_choices(response.json())
-        except Exception:
-            raise HTTPException(503, 'Could not verify installed LoRAs with ComfyUI.')
-    lora_values = resolve_lora(catalog, settings.model, settings.mode, graph, settings.lora_id, settings.lora_strength, installed)
+    async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
+        object_info = await installed_nodes(client)
+    if end_image and not supports_end_frame(object_info):
+        raise HTTPException(422, 'The installed ComfyUI H3 node lacks an ending-frame input.')
+    lora_values = resolve_lora(catalog, settings.model, settings.mode, graph, settings.lora_id, settings.lora_strength, lora_choices(object_info))
+    invalid = preflight_errors(graph, settings.model, settings.mode, settings, lora_values)
+    if invalid:
+        raise HTTPException(422, ' '.join(invalid))
     for key, value in fixed_controls(graph).items():
         if getattr(settings, key) != value:
             raise HTTPException(422, f'This workflow fixes {key} at {value}.')
     h3 = any(n['class_type'] == 'MiniMaxH3ImageToVideo' for n in graph.values())
-    if h3 and (settings.fps != 24 or (settings.frames - 5) % 17): raise HTTPException(422, 'Native H3 requires 24 FPS and a 17k+5 frame count (124, 243, or 362 for about 5, 10, or 15 seconds).')
-    grid = 16 if settings.model == 'hunyuan15' else 32
-    if settings.width % grid or settings.height % grid: raise HTTPException(422, f'Dimensions must be multiples of {grid}.')
-    if settings.model == 'ltx13b' and (settings.frames - 1) % 8:
-        raise HTTPException(422, 'LTX requires an 8k+1 frame count.')
-    if settings.model in ('wan22_14b','wan22_5b','hunyuan15') and (settings.frames - 1) % 4:
-        raise HTTPException(422, 'This video model requires a 4k+1 frame count.')
-    values = {'$prompt': settings.prompt, '$negative': settings.negative, '$image': image, '$width': settings.width, '$height': settings.height, '$frames': settings.frames, '$fps': settings.fps, '$steps': settings.steps, '$seed': settings.seed, '$motion_bucket': settings.motion_bucket, '$motion_scale': settings.motion_scale, **lora_values}
+    if h3 and settings.fps != VIDEO_PROFILES['minimax_h3']['fps']:
+        raise HTTPException(422, 'Native MiniMax H3 requires 24 FPS.')
+    preset = VIDEO_PROFILES[settings.model]
+    grid = preset['pixelGrid']
+    if settings.width % grid or settings.height % grid:
+        raise HTTPException(422, f'Dimensions must be multiples of {grid}.')
+    if (settings.frames - preset['frameBase']) % preset['frameStep']:
+        raise HTTPException(422, f"Use a frame count on the {preset['frameStep']}k+{preset['frameBase']} grid for this model.")
+    if '"$half_steps"' in json.dumps(graph):
+        spec = preset['profiles'].get(settings.mode, {}).get('stepRange')
+        if not spec or not spec[0] <= settings.steps <= spec[1] or (settings.steps - spec[0]) % spec[2]:
+            raise HTTPException(422, 'Wan 14B Quality uses an even step count from 20 to 30, split evenly between both experts.')
+    values = {'$prompt': settings.prompt, '$negative': settings.negative, '$image': image, '$end_image': end_image, '$width': settings.width, '$height': settings.height, '$frames': settings.frames, '$fps': settings.fps, '$steps': settings.steps, '$half_steps': settings.steps // 2, '$seed': settings.seed, '$motion_bucket': settings.motion_bucket, '$motion_scale': settings.motion_scale, **lora_values}
     def replace(value):
         if isinstance(value, str) and value.startswith('$'):
             if value not in values: raise HTTPException(503, 'Unknown workflow input placeholder.')
@@ -147,7 +217,11 @@ async def workflow(settings, image):
         if isinstance(value, list): return [replace(x) for x in value]
         if isinstance(value, dict): return {k: replace(v) for k, v in value.items()}
         return value
-    return replace(copy.deepcopy(graph))
+    mapped = replace(copy.deepcopy(graph))
+    missing = missing_requirements(mapped, object_info)
+    if missing:
+        raise HTTPException(422, ('Workflow requirements are missing: ' + ', '.join(missing))[:270])
+    return mapped
 
 async def archive(client, job, entry):
     if entry.get('status', {}).get('status_str') == 'error':
@@ -189,7 +263,7 @@ async def locate_receipt(client, job):
         if len(prompt) > 3 and isinstance(prompt[3], dict) and prompt[3].get('client_id') == job['id']: return pid
     return None
 
-async def run_job(job, graph=None, upload=None):
+async def run_job(job, graph=None, upload=None, ending=None):
     submitted = graph is None
     try:
         async with httpx.AsyncClient(timeout=20, trust_env=False) as client:
@@ -201,7 +275,13 @@ async def run_job(job, graph=None, upload=None):
                 if graph is not None:
                     response = await client.post(COMFY + '/upload/image', files={'image': upload}, data={'overwrite': 'false'}); response.raise_for_status(); info = response.json()
                     image = (info.get('subfolder', '') + '/' + info['name']).lstrip('/')
-                    graph = await workflow(Settings(**job['settings']), image)
+                    end_image = None
+                    if ending:
+                        response = await client.post(COMFY + '/upload/image', files={'image': ending}, data={'overwrite': 'false'})
+                        response.raise_for_status()
+                        info = response.json()
+                        end_image = (info.get('subfolder', '') + '/' + info['name']).lstrip('/')
+                    graph = await workflow(Settings(**job['settings']), image, end_image)
                     submitted = True
                     response = await client.post(COMFY + '/prompt', json={'prompt': graph, 'client_id': job['id']})
                     if response.status_code in (400, 401, 403, 404, 422): update(job, 'error', status='failed', message='ComfyUI rejected the workflow. Verify its installed models and inputs.'); return
@@ -246,8 +326,8 @@ async def run_job(job, graph=None, upload=None):
         update(job, 'error', status='uncertain' if submitted else 'failed', message='GPU communication or saving was interrupted. Refresh to reconcile the existing job; no automatic resubmission.' if submitted else 'The starting image could not be prepared. No workflow was submitted.')
     finally: tasks.pop(job['id'], None)
 
-def start_task(job, graph=None, upload=None):
-    if job['id'] not in tasks: tasks[job['id']] = asyncio.create_task(run_job(job, graph, upload))
+def start_task(job, graph=None, upload=None, ending=None):
+    if job['id'] not in tasks: tasks[job['id']] = asyncio.create_task(run_job(job, graph, upload, ending))
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -270,12 +350,7 @@ async def capabilities():
     async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
         try: (await client.get(COMFY + '/system_stats')).raise_for_status()
         except Exception: raise HTTPException(503, 'ComfyUI is not responding.')
-        try:
-            response = await client.get(COMFY + '/object_info')
-            response.raise_for_status()
-            object_info = response.json()
-        except Exception:
-            object_info = {}
+        object_info = await installed_nodes(client)
     catalog = read_catalog()
     profiles = {}
     workflow_options = []
@@ -283,29 +358,34 @@ async def capabilities():
         modes = {}
         for mode in ('quality', 'fast'):
             try:
-                graph = template_for(mode, model); text = json.dumps(graph)
-                missing = missing_requirements(graph, object_info)
-                controls = [key for key in ('width','height','frames','fps','steps','seed','negative','motion_bucket','motion_scale') if ('"$' + key + '"') in text]
-                modes[mode] = {'ready': not missing, 'missing': missing, 'fixed': fixed_controls(graph), 'controls': controls, 'h3': any(n['class_type']=='MiniMaxH3ImageToVideo' for n in graph.values())}
-                workflow_options.append({'id':'default','model':model,'mode':mode,'name':'Default '+mode.title(),'ready':not missing,'loras':usable_loras(catalog,model,mode,graph,object_info)})
-            except HTTPException: modes[mode] = {'ready': False, 'controls': []}
+                graph = template_for(mode, model)
+                capability = graph_capability(graph, catalog, model, mode, object_info)
+                modes[mode] = capability
+                workflow_options.append({'id':'default','model':model,'mode':mode,'name':'Default '+mode.title(),**capability})
+            except HTTPException as exc:
+                modes[mode] = {'ready': False, 'controls': [], 'missing': [str(exc.detail)]}
         profiles[model] = modes
     for entry in catalog['workflows']:
         try:
             graph=template_for(entry['mode'],entry['model'],entry['id'])
-            missing=missing_requirements(graph,object_info)
-            available_loras=usable_loras(catalog,entry['model'],entry['mode'],graph,object_info)
-            if lora_slots(graph):
-                if not available_loras: missing.append('No registered, installed LoRA for this loader.')
-                else:
-                    chosen=next(l for l in catalog['loras'] if l['id']==available_loras[0]['id'])
-                    sample=json.loads(json.dumps(graph).replace('"$lora_name"',json.dumps(chosen['filename'])).replace('"$lora_strength"','1.0'))
-                    missing=missing_requirements(sample,object_info)
-            controls=[key for key in ('width','height','frames','fps','steps','seed','negative','motion_bucket','motion_scale') if ('"$' + key + '"') in json.dumps(graph)]
-            workflow_options.append({'id':entry['id'],'name':entry['name'],'model':entry['model'],'mode':entry['mode'],'ready':not missing,'missing':missing,'loras':available_loras,'fixed':fixed_controls(graph),'controls':controls})
+            capability = graph_capability(graph, catalog, entry['model'], entry['mode'], object_info)
+            workflow_options.append({'id':entry['id'],'name':entry['name'],'model':entry['model'],'mode':entry['mode'],**capability})
         except HTTPException as exc:
             workflow_options.append({'id':entry['id'],'name':entry['name'],'model':entry['model'],'mode':entry['mode'],'ready':False,'missing':[str(exc.detail)],'loras':[]})
     return {'connected': True, 'profiles': profiles, 'workflows':workflow_options, 'modes': profiles['minimax_h3']}
+
+async def image_upload(form, field, name, limit):
+    image = form.get(field)
+    if not image or not hasattr(image, 'read'):
+        raise HTTPException(422, 'Select a valid ' + ('ending' if field == 'end_image' else 'starting') + ' image.')
+    content = await image.read(limit+1)
+    if len(content) > limit:
+        raise HTTPException(413, 'Starting and ending images must total 4 MB or less.')
+    ext = 'png' if content.startswith(b'\x89PNG\r\n\x1a\n') else 'jpg' if content.startswith(b'\xff\xd8\xff') else 'webp' if content[:4]==b'RIFF' and content[8:12]==b'WEBP' else None
+    if not ext:
+        raise HTTPException(422, 'Use PNG, JPG, or WebP.')
+    return name+'.'+ext, content, ('image/jpeg' if ext=='jpg' else 'image/'+ext)
+
 
 @app.post('/api/generate', dependencies=[Depends(auth)])
 async def generate(request: Request):
@@ -321,17 +401,22 @@ async def generate(request: Request):
             job = json.loads(existing['data'])
             if job['status'] not in ('complete','failed'): start_task(job)
         else:
-            graph = await workflow(settings, 'pending.png')
-            image = form.get('image')
-            if not image or not hasattr(image, 'read'): raise HTTPException(422, 'Select a starting image.')
-            content = await image.read(4_000_001)
-            if len(content) > 4_000_000: raise HTTPException(413, 'Image exceeds the 4 MB upload limit.')
-            ext = 'png' if content.startswith(b'\x89PNG\r\n\x1a\n') else 'jpg' if content.startswith(b'\xff\xd8\xff') else 'webp' if content[:4]==b'RIFF' and content[8:12]==b'WEBP' else None
-            if not ext: raise HTTPException(422, 'Use PNG, JPG, or WebP.')
+            upload = await image_upload(form, 'image', job_id, 4_000_000)
+            ending = await image_upload(form, 'end_image', job_id+'-end', 4_000_000-len(upload[1])) if 'end_image' in form else None
+            graph = await workflow(settings, 'pending.png', 'pending-end.png' if ending else None)
             job = {'id': job_id, 'status': 'submitting', 'settings': settings.model_dump(mode='json'), 'revision': 0, 'event': 'status', 'step': 0, 'total': 0, 'node': '', 'media': [], 'logs': []}
-            try: DB.execute('INSERT INTO jobs VALUES (?,?,?,?)', (job_id, settings.owner_id, 'submitting', json.dumps(job))); DB.commit()
-            except sqlite3.IntegrityError: raise HTTPException(409, 'An active generation already exists. Refresh its status.')
-            start_task(job, graph, (job_id+'.'+ext, content, 'image/jpeg' if ext=='jpg' else 'image/'+ext))
+            try:
+                inserted = DB.execute(
+                    "INSERT INTO jobs SELECT ?,?,?,? WHERE NOT EXISTS "
+                    "(SELECT 1 FROM jobs WHERE status IN ('submitting','queued','running','saving','uncertain'))",
+                    (job_id, settings.owner_id, 'submitting', json.dumps(job)),
+                )
+                DB.commit()
+            except sqlite3.IntegrityError:
+                raise HTTPException(409, 'An active generation already exists. Refresh its status.')
+            if inserted.rowcount != 1:
+                raise HTTPException(409, 'This GPU already has an active generation. Refresh its status.')
+            start_task(job, graph, upload, ending)
         async def events():
             revision = -1
             while True:

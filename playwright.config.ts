@@ -2,6 +2,8 @@ import { defineConfig } from '@playwright/test';
 
 // Emulated viewports, not real devices. Real iPhone/Android confirmations are
 // listed as remaining work in the PR; these tests are the regression net.
+const port=process.env.JOSHBOX_E2E_PORT||'4173';
+const baseURL='http://127.0.0.1:'+port;
 const viewports = [
   { name: 'desktop-1280', width: 1280, height: 800 },
   { name: 'iphone-se-320', width: 320, height: 568 },
@@ -20,7 +22,7 @@ export default defineConfig({
   retries: 0,
   reporter: process.env.CI ? [['github'], ['list']] : [['list']],
   use: {
-    baseURL: 'http://127.0.0.1:4173',
+    baseURL,
     isMobile: true,
     hasTouch: true,
     deviceScaleFactor: 2,
@@ -28,8 +30,9 @@ export default defineConfig({
   },
   webServer: {
     command: 'node scripts/serve-public.mjs',
-    url: 'http://127.0.0.1:4173/studio.html',
-    reuseExistingServer: !process.env.CI,
+    url: baseURL+'/studio.html',
+    env: {PORT: port},
+    reuseExistingServer: false,
     timeout: 30000,
   },
   projects: viewports.map(({ name, width, height }) => ({

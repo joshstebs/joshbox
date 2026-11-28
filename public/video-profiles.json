@@ -1,0 +1,200 @@
+[
+  {
+    "id": "minimax",
+    "model": "minimax_h3",
+    "env": "MINIMAX",
+    "name": "MiniMax H3",
+    "detail": "Image to video with synchronized audio",
+    "mode": "quality",
+    "frames": 124,
+    "fps": 24,
+    "frameBase": 5,
+    "frameStep": 17,
+    "pixelGrid": 32,
+    "task": "i2v",
+    "prompt": "h3",
+    "outputs": [
+      "video",
+      "audio"
+    ],
+    "profiles": {
+      "quality": {
+        "canvas": [
+          1344,
+          768,
+          768
+        ],
+        "steps": 20,
+        "cfg": 1,
+        "sampler": "res_multistep",
+        "scheduler": "simple",
+        "shift": [
+          12,
+          3
+        ]
+      },
+      "fast": {
+        "canvas": [
+          960,
+          544,
+          544
+        ],
+        "steps": 8,
+        "cfg": 1,
+        "sampler": "res_multistep",
+        "scheduler": "simple",
+        "draft": true
+      }
+    }
+  },
+  {
+    "id": "wan14quality",
+    "model": "wan22_14b",
+    "env": "WAN14",
+    "name": "Wan 2.2 14B",
+    "detail": "High- and low-noise I2V experts",
+    "mode": "quality",
+    "frames": 81,
+    "fps": 16,
+    "frameBase": 1,
+    "frameStep": 4,
+    "pixelGrid": 16,
+    "task": "i2v",
+    "prompt": "wan",
+    "outputs": [
+      "video"
+    ],
+    "profiles": {
+      "quality": {
+        "canvas": [
+          1280,
+          720,
+          768
+        ],
+        "steps": 30,
+        "cfg": 3.5,
+        "sampler": "euler",
+        "scheduler": "simple",
+        "shift": [
+          5,
+          5
+        ],
+        "stepRange": [
+          20,
+          30,
+          2
+        ]
+      },
+      "fast": {
+        "canvas": [
+          1024,
+          576,
+          576
+        ],
+        "steps": 4,
+        "cfg": 1,
+        "sampler": "euler",
+        "scheduler": "simple",
+        "shift": [
+          5,
+          5
+        ],
+        "draft": true
+      }
+    }
+  },
+  {
+    "id": "wan5",
+    "model": "wan22_5b",
+    "env": "WAN5",
+    "name": "Wan 2.2 5B",
+    "detail": "TI2V 5B, image-guided workflow",
+    "mode": "quality",
+    "frames": 121,
+    "fps": 24,
+    "frameBase": 1,
+    "frameStep": 4,
+    "pixelGrid": 32,
+    "task": "i2v",
+    "prompt": "wan",
+    "outputs": [
+      "video"
+    ],
+    "profiles": {
+      "quality": {
+        "canvas": [
+          1280,
+          704,
+          704
+        ],
+        "steps": 20,
+        "cfg": 5,
+        "sampler": "uni_pc",
+        "scheduler": "simple",
+        "shift": 8
+      }
+    }
+  },
+  {
+    "id": "ltx13",
+    "model": "ltx13b",
+    "env": "LTX13",
+    "name": "LTX-Video 13B",
+    "detail": "0.9.8 distilled FP8",
+    "mode": "fast",
+    "frames": 121,
+    "fps": 24,
+    "frameBase": 1,
+    "frameStep": 8,
+    "pixelGrid": 32,
+    "task": "i2v",
+    "prompt": "ltx",
+    "outputs": [
+      "video"
+    ],
+    "profiles": {
+      "fast": {
+        "canvas": [
+          768,
+          512,
+          512
+        ],
+        "steps": 8,
+        "sampler": "euler_ancestral",
+        "draft": true
+      }
+    }
+  },
+  {
+    "id": "hunyuan",
+    "model": "hunyuan15",
+    "env": "HUNYUAN15",
+    "name": "HunyuanVideo 1.5",
+    "detail": "720p I2V CFG-distilled FP8",
+    "mode": "quality",
+    "frames": 121,
+    "fps": 24,
+    "frameBase": 1,
+    "frameStep": 4,
+    "pixelGrid": 16,
+    "task": "i2v",
+    "prompt": "i2v",
+    "outputs": [
+      "video"
+    ],
+    "profiles": {
+      "quality": {
+        "canvas": [
+          1280,
+          720,
+          720
+        ],
+        "steps": 50,
+        "cfg": 1,
+        "sampler": "euler",
+        "scheduler": "simple",
+        "shift": 7
+      }
+    }
+  }
+]

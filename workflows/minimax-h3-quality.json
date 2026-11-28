@@ -50,6 +50,10 @@
       "first_frame": [
         "114",
         0
+      ],
+      "last_frame": [
+        "126",
+        0
       ]
     }
   },
@@ -69,7 +73,7 @@
     "class_type": "BasicScheduler",
     "inputs": {
       "model": [
-        "6",
+        "125",
         0
       ],
       "scheduler": "simple",
@@ -81,7 +85,7 @@
     "class_type": "BasicGuider",
     "inputs": {
       "model": [
-        "6",
+        "125",
         0
       ],
       "conditioning": [
@@ -164,6 +168,23 @@
       ],
       "filename_prefix": "video/JoshBox_H3",
       "format": "mp4"
+    }
+  },
+  "125": {
+    "class_type": "MiniMaxH3SigmaShift",
+    "inputs": {
+      "model": [
+        "6",
+        0
+      ],
+      "shift_video": 12,
+      "shift_audio": 3
+    }
+  },
+  "126": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "$end_image"
     }
   }
 }

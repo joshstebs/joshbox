@@ -34,9 +34,20 @@ test('Hunyuan CFG distillation keeps the required fifty steps and native 720p',(
   assert.deepEqual(dimensionsFor(p.model,'landscape'),[1280,720]);
   assert.equal((p.frames-1)%4,0);
 });
+test('Wan modes keep their own canvases and denoising scales',()=>{
+  const a=presets.find(p=>p.model==='wan22_14b');
+  const b=presets.find(p=>p.model==='wan22_5b');
+  assert.deepEqual(dimensionsFor(a.model,'landscape','quality'),[1280,720]);
+  assert.deepEqual(a.profiles.quality.stepRange,[20,30,2]);
+  assert.equal(stepsForMode(a,'quality'),30);
+  assert.equal(stepsForMode(a,'fast'),4);
+  assert.deepEqual(dimensionsFor(b.model,'landscape'),[1280,704]);
+  assert.equal(b.frames,121);
+});
 test('H3 quality and turbo use the matching native audio/frame profile',()=>{
   const p=presets.find(p=>p.model==='minimax_h3');
   assert.equal(p.fps,24);assert.equal((p.frames-5)%17,0);
   assert.equal(stepsForMode(p,'quality'),20);assert.equal(stepsForMode(p,'fast'),8);
   assert.deepEqual(dimensionsFor(p.model,'portrait'),[768,1344]);
+  assert.deepEqual(dimensionsFor(p.model,'landscape','fast'),[960,544]);
 });

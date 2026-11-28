@@ -10,7 +10,7 @@ from unittest.mock import patch
 import httpx
 from model_setup import CATALOG, ROOT, download, install_workflows, matches, selected_models, selected_installed_models
 from workflow_readiness import fixed_controls, missing_requirements
-from test_proxy import proxy
+from test_proxy import proxy, fixture_object_info
 
 
 class ModelSetupTests(unittest.TestCase):
@@ -21,7 +21,7 @@ class ModelSetupTests(unittest.TestCase):
     def test_catalog_has_all_requested_models_and_pinned_verified_assets(self):
         self.assertEqual(set(CATALOG), {'wan22_5b','wan22_14b','ltx13b','hunyuan15','minimax_h3'})
         for model in CATALOG.values():
-            for asset in model['assets']:
+            for asset in model['assets'] + model.get('optional_assets', []):
                 self.assertRegex(asset['url'], r'https://huggingface.co/[^/]+/[^/]+/resolve/[0-9a-f]{40}/')
                 self.assertRegex(asset['sha256'], r'^[0-9a-f]{64}$')
                 self.assertGreater(asset['size'], 0)
@@ -53,7 +53,9 @@ class ModelSetupTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), content)
                 download(client, asset, root)
                 self.assertEqual(len(calls), 1)
+                original_mtime = path.stat().st_mtime_ns
                 path.write_bytes(b'x' * len(content))
+                os.utime(path, ns=(original_mtime, original_mtime + 2_000_000_000))
                 self.assertFalse(matches(path, asset))
 
     def test_partial_resume_and_range_ignored_do_not_duplicate_bytes(self):
@@ -100,7 +102,7 @@ class ModelSetupTests(unittest.TestCase):
 
     def test_workflows_have_connected_images_valid_links_and_matching_model_assets(self):
         for model in CATALOG.values():
-            available = {Path(a['path']).name for a in model['assets']}
+            available = {Path(a['path']).name for a in model['assets'] + model.get('optional_assets', [])}
             for filename in model['workflows'].values():
                 graph = json.loads((ROOT / 'workflows' / filename).read_text())
                 self.assertIn('"$image"', json.dumps(graph))
@@ -131,18 +133,27 @@ class ModelSetupTests(unittest.TestCase):
     def test_each_model_renders_concrete_image_prompt_seed_and_model_specific_settings(self):
         for model, frames, steps, fps, width, height in [
             ('minimax_h3',124,20,24,1344,768),('hunyuan15',121,50,24,1280,720),
-            ('ltx13b',97,8,24,768,512),('wan22_14b',81,20,16,1024,576)]:
+            ('ltx13b',121,8,24,768,512),('wan22_14b',81,30,16,1280,720)]:
             for mode, filename in CATALOG[model]['workflows'].items():
                 if model=='minimax_h3' and mode=='fast': steps=8
+                if model=='wan22_14b' and mode=='fast': steps=4
                 key='WORKFLOW_'+CATALOG[model]['env']+'_'+mode.upper()+'_PATH'
-                with self.subTest(model=model,mode=mode), patch.dict(os.environ, {key:str(ROOT/'workflows'/filename)}):
+                source=json.loads((ROOT/'workflows'/filename).read_text())
+                with self.subTest(model=model,mode=mode), patch.dict(os.environ, {key:str(ROOT/'workflows'/filename)}), patch.object(proxy,'installed_nodes',return_value=fixture_object_info(source)):
                     settings=proxy.Settings(request_id='00000000-0000-0000-0000-000000000001',owner_id='fixture',prompt='A breeze moves through a forest',model=model,mode=mode,width=width,height=height,frames=frames,steps=steps,fps=fps,seed=42)
                     graph=asyncio.run(proxy.workflow(settings,'uploaded.png'))
                     self.assertIn('uploaded.png',json.dumps(graph))
                     self.assertNotIn('"$image"',json.dumps(graph))
                     self.assertNotIn('"$prompt"',json.dumps(graph))
                     self.assertTrue(any(n['inputs'].get('noise_seed')==42 for n in graph.values()))
-                    fixed=fixed_controls(json.loads((ROOT/'workflows'/filename).read_text()))
+                    if model=='wan22_14b' and mode=='quality':
+                        self.assertEqual([graph['86']['inputs']['steps'],graph['85']['inputs']['steps']], [30,30])
+                        self.assertEqual([graph['86']['inputs']['end_at_step'],graph['85']['inputs']['start_at_step']], [15,15])
+                        shorter=asyncio.run(proxy.workflow(settings.model_copy(update={'steps':20}),'uploaded.png'))
+                        self.assertEqual(shorter['85']['inputs']['start_at_step'],10)
+                        with self.assertRaisesRegex(proxy.HTTPException, 'even step count'):
+                            asyncio.run(proxy.workflow(settings.model_copy(update={'steps':21}),'uploaded.png'))
+                    fixed=fixed_controls(source)
                     if 'steps' in fixed:
                         with self.assertRaises(proxy.HTTPException): asyncio.run(proxy.workflow(settings.model_copy(update={'steps':3}),'uploaded.png'))
                     if 'fps' in fixed:
