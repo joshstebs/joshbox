@@ -20,8 +20,9 @@ import httpx
 import websockets
 from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from workflow_readiness import missing_requirements, fixed_controls
+from workflow_preflight import preflight_errors
 from creative_catalog import read_catalog, resolve_workflow, resolve_lora, usable_loras, lora_slots, lora_choices, assert_workflow_mode
 
 DATA = Path(os.environ.get('JOSHBOX_DATA_DIR', '/workspace/joshbox-data'))
@@ -62,6 +63,24 @@ class Settings(BaseModel):
     motion_bucket: int = Field(default=127, ge=0, le=255)
     motion_scale: float = Field(default=1, ge=0, le=10)
     seed: int = Field(ge=0, le=2147483647)
+
+    @model_validator(mode='after')
+    def native_defaults(self):
+        # Only omitted values are filled from the shared V3 preset registry.
+        profile = VIDEO_PROFILES.get(self.model)
+        if profile is None:
+            return self
+        mode = profile['profiles'].get(self.mode)
+        if mode is None:
+            return self
+        canvas = mode['canvas']
+        defaults = {'width': canvas[0], 'height': canvas[1],
+                    'frames': profile['frames'], 'fps': profile['fps'],
+                    'steps': mode['steps']}
+        for key, value in defaults.items():
+            if key not in self.model_fields_set:
+                setattr(self, key, value)
+        return self
 
     @field_validator('mode')
     @classmethod
@@ -130,6 +149,7 @@ def supports_end_frame(object_info):
 def graph_capability(graph, catalog, model, mode, object_info):
     assert_workflow_mode(catalog, graph, model, mode)
     missing = missing_requirements(graph, object_info)
+    invalid = preflight_errors(graph, model, mode)
     loras = usable_loras(catalog, model, mode, graph, object_info)
     requires_lora = lora_slots(graph)
     if requires_lora and not loras:
@@ -138,7 +158,7 @@ def graph_capability(graph, catalog, model, mode, object_info):
     keys = ('width','height','frames','fps','steps','seed','negative','motion_bucket','motion_scale')
     profile = VIDEO_PROFILES[model]['profiles'].get(mode, {})
     return {
-        'ready': not missing, 'missing': missing, 'fixed': fixed_controls(graph),
+        'ready': not missing and not invalid, 'missing': missing, 'invalid': invalid, 'fixed': fixed_controls(graph),
         'controls': [key for key in keys if json.dumps('$' + key) in text],
         'h3': any(n['class_type'] == 'MiniMaxH3ImageToVideo' for n in graph.values()),
         'requiresLora': requires_lora, 'loras': loras,
@@ -170,6 +190,9 @@ async def workflow(settings, image, end_image=None):
     if end_image and not supports_end_frame(object_info):
         raise HTTPException(422, 'The installed ComfyUI H3 node lacks an ending-frame input.')
     lora_values = resolve_lora(catalog, settings.model, settings.mode, graph, settings.lora_id, settings.lora_strength, lora_choices(object_info))
+    invalid = preflight_errors(graph, settings.model, settings.mode, settings, lora_values)
+    if invalid:
+        raise HTTPException(422, ' '.join(invalid))
     for key, value in fixed_controls(graph).items():
         if getattr(settings, key) != value:
             raise HTTPException(422, f'This workflow fixes {key} at {value}.')
