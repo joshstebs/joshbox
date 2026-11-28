@@ -180,7 +180,7 @@ def _check_h3(graph: dict[str, Any], mode: str, settings: Any, loras: list[tuple
     return errors
 
 
-def _check_wan14(graph: dict[str, Any], settings: Any, loras: list[tuple[str, str]]) -> list[str]:
+def _check_wan14(graph: dict[str, Any], mode: str, settings: Any, loras: list[tuple[str, str]]) -> list[str]:
     errors: list[str] = []
     unets = [name for node in _of(graph, "UNETLoader")
              if (name := _literal(node.get("inputs", {}).get("unet_name")))]
@@ -192,8 +192,21 @@ def _check_wan14(graph: dict[str, Any], settings: Any, loras: list[tuple[str, st
         if name != "wan_2.1_vae.safetensors":
             errors.append("Wan 2.2 14B requires wan_2.1_vae.safetensors; got " + name + ". wan2.2_vae belongs to Wan 2.2 5B.")
 
+    # The official LightX2V 4-step recipe explicitly pairs one adapter with
+    # each Wan expert. All other active high-noise LoRAs remain rejected.
+    official_high = "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors"
+    official_low = "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors"
+    paired_fast = (
+        mode == "fast"
+        and any(name == official_high and "high_noise" in _unet_for(graph, node_id)
+                for node_id, name in loras)
+        and any(name == official_low and "low_noise" in _unet_for(graph, node_id)
+                for node_id, name in loras)
+    )
     for node_id, name in loras:
-        if "high_noise" in _unet_for(graph, node_id):
+        if "high_noise" in _unet_for(graph, node_id) and not (
+            paired_fast and name == official_high
+        ):
             errors.append("Do not apply an active LoRA to the high-noise Wan expert; use the low-noise expert only.")
 
     turbo = any(TURBO_LORA.search(name) for _, name in loras)
@@ -201,6 +214,9 @@ def _check_wan14(graph: dict[str, Any], settings: Any, loras: list[tuple[str, st
     expected_steps = 4 if four_step else 8 if turbo else 30
     expected_cfg = 1.0 if turbo else 3.5
     split = 2 if four_step else 4 if turbo else 15
+    requested_steps = _number(_field(settings, "steps"))
+    if turbo and requested_steps is not None and not _close(requested_steps, expected_steps):
+        errors.append(f"Wan 2.2 14B needs {expected_steps} steps for this adapter; got {int(requested_steps)}.")
 
     advanced = _of(graph, "KSamplerAdvanced")
     if advanced and len(advanced) < 2:
@@ -371,7 +387,7 @@ def preflight_errors(graph: dict[str, Any], model: str, mode: str = "quality",
     if model == "minimax_h3":
         errors = _check_h3(graph, mode, settings, loras)
     elif model == "wan22_14b":
-        errors = _check_wan14(graph, settings, loras)
+        errors = _check_wan14(graph, mode, settings, loras)
     elif model == "wan22_5b":
         errors = _check_wan5(graph, settings)
     elif model == "hunyuan15":
