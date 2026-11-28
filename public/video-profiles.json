@@ -142,7 +142,7 @@
     "name": "LTX-Video 13B",
     "detail": "0.9.8 distilled FP8",
     "mode": "fast",
-    "frames": 97,
+    "frames": 121,
     "fps": 24,
     "frameBase": 1,
     "frameStep": 8,
