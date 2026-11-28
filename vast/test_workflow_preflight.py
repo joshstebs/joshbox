@@ -113,6 +113,15 @@ class PreflightTests(unittest.TestCase):
                 errors = preflight_errors(fixture, "wan22_14b", "quality", values)
                 self.assertTrue(any(needle in error for error in errors), errors)
 
+    def test_official_wan14_fast_pair_is_allowed_but_rogue_high_noise_lora_is_not(self):
+        fast = graph("wan22-14b-fast.json")
+        inputs = settings(width=1024, height=576, frames=81, fps=16, steps=4)
+        self.assertEqual(preflight_errors(fast, "wan22_14b", "fast", inputs), [])
+        tampered = json.loads(json.dumps(fast))
+        tampered["201"]["inputs"]["lora_name"] = "unapproved-high-noise.safetensors"
+        errors = preflight_errors(tampered, "wan22_14b", "fast", inputs)
+        self.assertTrue(any("high-noise" in error for error in errors), errors)
+
     def test_wan14_rejects_high_noise_lora_and_checks_turbo_recipe(self):
         high = graph("wan22-14b-quality.json")
         high["999"] = {"class_type": "LoraLoaderModelOnly", "inputs": {
