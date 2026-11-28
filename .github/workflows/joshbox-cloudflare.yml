@@ -41,5 +41,8 @@ jobs:
       - run: pnpm exec tsc --noEmit
       - run: pnpm run build:cloudflare
       - run: pnpm exec wrangler deploy --dry-run --config dist/server/wrangler.json
+      - run: node scripts/prepare-cloudflare-staging.mjs
+      - run: node scripts/check-cloudflare-staging.mjs
+      - run: pnpm exec wrangler deploy --dry-run --config dist/server/wrangler.staging.json
       - run: bash scripts/check-cloudflare-local.sh
       - run: bash scripts/check-cloudflare-media-local.sh
