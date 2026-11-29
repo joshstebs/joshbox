@@ -421,6 +421,7 @@ $('provider').addEventListener('change',()=>{
 });
 window.addEventListener('online',()=>{if(!document.hidden){void checkConnection();if(state.requestId)void monitor(state.requestId);}});
 window.addEventListener('offline',()=>notice('Your phone is offline. Existing jobs are not resubmitted. Reconnect to check their status.',true));
+$('useSample').onclick=async()=>{try{const response=await fetch('/sample-landscape.png');if(!response.ok)throw new Error('The sample image could not be loaded.');const blob=await response.blob();setImage(new File([blob],'sample-landscape.png',{type:'image/png'}));notice('Sample landscape selected. Describe its motion, then generate.');}catch(e){notice(e.message,true);}};
 $('chooseGallery').onclick=()=>{$('imagePicker').showModal();};$('closePicker').onclick=()=>{$('imagePicker').close();};
 $('workflowPicker').addEventListener('change',()=>{state.workflowId=$('workflowPicker').value;state.loraId='';applyCapabilities();});
 $('loraPicker').addEventListener('change',()=>{state.loraId=$('loraPicker').value;applyCapabilities();});

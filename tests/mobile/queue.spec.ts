@@ -21,7 +21,7 @@ test('a running render leaves the next scene editable and queues a fresh request
   await expect(page.locator('#generate')).toHaveText(/Add to queue/);
   await expect(page.locator('#positivePrompt')).toBeEditable();
   await page.locator('#fastMode').click();
-  await page.locator('#sourceImage').setInputFiles('tests/fixtures/landscape.png');
+  await page.locator('#useSample').click();
   await page.locator('#positivePrompt').fill('Second mountain lake scene with gentle ripples');
   await page.locator('#adultOnly').check();
   await page.locator('#generate').click();
