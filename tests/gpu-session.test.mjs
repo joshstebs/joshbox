@@ -133,3 +133,30 @@ esac
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('managed stop claim respects active jobs and allows recovery after release', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { CLAIM_GPU_STOP_SQL, STOP_GUARD_MS } = await import('../lib/job-state.mts');
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`
+      CREATE TABLE joshbox_gpu_sessions (id TEXT, user_id TEXT, stop_requested_at INTEGER, closed_at INTEGER);
+      CREATE TABLE jobs (user_id TEXT, status TEXT, updated_at INTEGER, remote_id TEXT);
+      INSERT INTO joshbox_gpu_sessions VALUES ('session', 'owner', NULL, NULL);
+    `);
+    const now = Date.now();
+    const claim = db.prepare(CLAIM_GPU_STOP_SQL);
+    const addJob = db.prepare('INSERT INTO jobs VALUES (?, ?, ?, ?)');
+    addJob.run('someone-else', 'running', now, 'proxy:gcp:other');
+    addJob.run('owner', 'running', now, 'proxy:vast:other');
+    addJob.run('owner', 'running', now - STOP_GUARD_MS - 1, 'proxy:gcp:stale');
+    addJob.run('owner', 'archiving', now - STOP_GUARD_MS, null);
+    assert.equal(claim.get(now, 'session', now - STOP_GUARD_MS), undefined);
+
+    db.exec("UPDATE jobs SET status='failed' WHERE remote_id IS NULL");
+    assert.equal(claim.get(now, 'session', now - STOP_GUARD_MS)?.id, 'session');
+    assert.equal(claim.get(now, 'session', now - STOP_GUARD_MS), undefined);
+  } finally {
+    db.close();
+  }
+});

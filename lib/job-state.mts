@@ -108,3 +108,19 @@ export function pollDelay(attempt: number): number {
 /** After this many consecutive failed status checks, stop polling and let the
  * user decide instead of spinning forever. */
 export const MAX_POLL_FAILURES = 8;
+
+// Keep the stop claim and its job check in one SQLite write. A job may claim
+// the session after the request's initial status check.
+export const CLAIM_GPU_STOP_SQL = `
+  UPDATE joshbox_gpu_sessions
+  SET stop_requested_at=?
+  WHERE id=? AND stop_requested_at IS NULL AND closed_at IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM jobs
+      WHERE user_id=joshbox_gpu_sessions.user_id
+        AND status IN (${ACTIVE_STATUSES.map(status => "'" + status + "'").join(',')})
+        AND updated_at>=? AND updated_at>0
+        AND (remote_id IS NULL OR substr(remote_id, 1, 11) != 'proxy:vast:')
+    )
+  RETURNING id
+`;

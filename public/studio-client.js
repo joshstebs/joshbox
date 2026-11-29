@@ -220,7 +220,7 @@ async function monitor(id){
   try{const job=await api('/api/video/jobs/'+id);if(generation!==state.pollGeneration)return;
     state.pollFailures=0;progress(job,job.status==='complete');
     if(job.status==='complete'){settle();mountVideo(job);await refreshGallery(false);applyCapabilities();void checkInstance();notice('Video saved to your private gallery.');return;}
-    if(job.status==='failed'){settle();notice(job.message||'Generation failed. Check the workflow.',true);applyCapabilities();return;}
+    if(job.status==='failed'){settle();notice(job.message||'Generation failed. Check the workflow.',true);applyCapabilities();void checkInstance();return;}
     if(job.status==='uncertain'){
       state.busy=false;state.unresolved=true;state.uncertainPolls+=1;
       if(state.uncertainPolls>=MAX_UNCERTAIN_POLLS){notice('This submission is still unconfirmed. Status checks stopped; use Stop monitoring to release it, then start again.',true);applyCapabilities();return;}
@@ -242,9 +242,17 @@ async function abandonJob(){
   if(!id)return;
   if(!window.confirm('Stop tracking this generation? Nothing is resubmitted and any work already on the GPU continues.'))return;
   clearTimeout(state.pollTimer);state.pollGeneration++;
-  try{const job=await api('/api/video/jobs/'+id,{method:'POST'});notice(job.message||'Generation closed.');}
-  catch(e){notice(e.message,true);}
-  finally{settle();applyCapabilities();await refreshGallery(false);}
+  try{
+    const job=await api('/api/video/jobs/'+id,{method:'POST'});
+    settle();
+    notice(job.message||'Generation closed.');
+    void checkInstance();
+    await refreshGallery(false);
+  }catch(e){
+    state.busy=false;
+    state.unresolved=true;
+    notice(e.message,true);
+  }finally{applyCapabilities();}
 }
 async function generate(event){
   event.preventDefault();notice('',true);notice('');

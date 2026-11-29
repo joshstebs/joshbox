@@ -5,6 +5,7 @@ import {checkPrivateMediaWritable} from './storage';
 import {gcpReadContext, gcpRequest} from './cloud-gpu';
 import {queryDataService} from './data-client.mts';
 import {googleQuotes} from './gpu-markets';
+import {CLAIM_GPU_STOP_SQL, STOP_GUARD_MS} from './job-state.mts';
 import {decimal} from './gpu-quotes.mts';
 import {gcpRuntimeGuard} from './instance-controls.mts';
 import type {VideoProvider} from './video-provider.mts';
@@ -119,7 +120,10 @@ export async function gpuSessionStatus(user: string, request: Request) {
     return {state: 'ended', ready: false, message: ownOperation&&operation.error?'Google Cloud reported a start failure. Spot capacity or another provider prerequisite may have changed.':undefined};
   }
   if (session.stopping) return {state: 'stopping', ready: false};
-  if (session.jobId) return {state: 'rendering', ready: false};
+  if (session.jobId) return {
+    state: 'assigned', ready: false,
+    canStop: instance.status === 'RUNNING' && !!session.bootAt && instance.lastStartTimestamp === session.bootAt,
+  };
   if (ownOperation && operation.error) return {state: 'unverified', ready: false};
 
   const guard = limits();
@@ -160,26 +164,21 @@ export async function claimGpuSession(user: string, provider: VideoProvider, ses
   if (!claim.length) throw error('The managed session already has a generation or is stopping.');
 }
 
-async function stopOwnedSession(session: Session, request: Request, idleOnly = false) {
+async function stopOwnedSession(session: Session, request: Request) {
   const current = await readSessionVm(session, request);
   if (!current || !session.bootAt || current.instance.lastStartTimestamp !== session.bootAt ||
     current.instance.status !== 'RUNNING') throw error('JoshBox could not confirm the same managed VM boot. Check Google Cloud.');
-  const claim = await execute(
-    'UPDATE joshbox_gpu_sessions SET stop_requested_at=? WHERE id=? AND stop_requested_at IS NULL AND closed_at IS NULL' +
-    (idleOnly ? ' AND job_id IS NULL' : '') + ' RETURNING id',
-    [Date.now(),session.id],
-  );
-  if (!claim.length) throw error('A stop is already requested.');
+  const now = Date.now();
+  const claim = await execute(CLAIM_GPU_STOP_SQL, [now,session.id,now - STOP_GUARD_MS]);
+  if (!claim.length) throw error('A stop is already pending or a generation is still active. Refresh the instance.');
   await gcpRequest('stop', request);
 }
 
-export async function stopIdleGpuSession(user: string, request: Request) {
+export async function stopManagedGpuSession(user: string, request: Request) {
   if (!autoPowerEnabled()) return false;
   const session = await owned(user);
   if (!session) return false;
-  if (session.jobId) throw error('This session is assigned to a generation. Automatic shutdown follows a saved video, with the Google Cloud deadline as a backup.');
-  // Atomically race a generation claim. Once stopping, it cannot claim this session.
-  await stopOwnedSession(session, request, true);
+  await stopOwnedSession(session, request);
   return true;
 }
 
