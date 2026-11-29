@@ -31,8 +31,9 @@ DB = sqlite3.connect(DATA / 'jobs.sqlite3', check_same_thread=False, timeout=30)
 DB.row_factory = sqlite3.Row
 DB.execute('PRAGMA journal_mode=WAL')
 DB.execute('CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, owner TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL)')
-DB.execute("CREATE UNIQUE INDEX IF NOT EXISTS active_owner ON jobs(owner) WHERE status IN ('submitting','queued','running','saving','uncertain')")
+DB.execute('DROP INDEX IF EXISTS active_owner')
 DB.commit()
+QUEUE_LIMIT = 3  # ComfyUI executes these FIFO, with one GPU render at a time.
 COMFY = os.environ.get('COMFY_URL', 'http://127.0.0.1:8188').rstrip('/')
 if urlparse(COMFY).hostname not in ('127.0.0.1', 'localhost', '::1'):
     raise RuntimeError('The wrapper must connect to local ComfyUI.')
@@ -407,15 +408,15 @@ async def generate(request: Request):
             job = {'id': job_id, 'status': 'submitting', 'settings': settings.model_dump(mode='json'), 'revision': 0, 'event': 'status', 'step': 0, 'total': 0, 'node': '', 'media': [], 'logs': []}
             try:
                 inserted = DB.execute(
-                    "INSERT INTO jobs SELECT ?,?,?,? WHERE NOT EXISTS "
-                    "(SELECT 1 FROM jobs WHERE status IN ('submitting','queued','running','saving','uncertain'))",
-                    (job_id, settings.owner_id, 'submitting', json.dumps(job)),
+                    "INSERT INTO jobs SELECT ?,?,?,? WHERE "
+                    "(SELECT COUNT(*) FROM jobs WHERE status IN ('submitting','queued','running','saving','uncertain')) < ?",
+                    (job_id, settings.owner_id, 'submitting', json.dumps(job), QUEUE_LIMIT),
                 )
                 DB.commit()
             except sqlite3.IntegrityError:
                 raise HTTPException(409, 'An active generation already exists. Refresh its status.')
             if inserted.rowcount != 1:
-                raise HTTPException(409, 'This GPU already has an active generation. Refresh its status.')
+                raise HTTPException(409, 'The GPU queue is full (three unfinished generations). Wait for a result.')
             start_task(job, graph, upload, ending)
         async def events():
             revision = -1

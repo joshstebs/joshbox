@@ -9,6 +9,8 @@ import {owner,fail,ApiError} from '@/lib/server';
 import {videoProxy,videoJobRemoteId,remoteProvider} from '@/lib/video-proxy';
 import {claimGpuSession} from '@/lib/gpu-session';
 import {decidePriorJob,type PriorJobDecision} from '@/lib/job-state.mts';
+import {queryDataService} from '@/lib/data-client.mts';
+import {reserveVideoSql} from '@/lib/video-queue.mts';
 // Vercel buffers the whole multipart body inside the function, and the platform
 // rejects bodies above ~4.5 MB before our handler runs. Keep the cap below that
 // so the user gets a real message instead of a platform error page.
@@ -57,9 +59,11 @@ export async function POST(request:Request){try{
   try{
     // A failed or expired attempt from another provider is reclaimed for this
     // GPU: same owned row, same id, fresh submission. Existing media is kept.
-    if(decision==='reclaim')await db.update(jobs).set(attempt).where(scope);
-    else await db.insert(jobs).values({id:input.request_id,userId,kind:'video',media:'[]',createdAt:Date.now(),...attempt});
-  }catch{throw new ApiError('An active generation already exists. Check its status before starting another.',409);}
+    const fields=[attempt.prompt,attempt.negative,attempt.mode,attempt.aspect,attempt.seed,attempt.duration,attempt.parentJobId,attempt.remoteId,attempt.status,attempt.message,attempt.updatedAt];
+    const params=decision==='reclaim'?[...fields,input.request_id,userId,userId]:[input.request_id,userId,'video','[]',Date.now(),...fields,userId];
+    const reserved=await queryDataService(reserveVideoSql(decision==='reclaim'),params,'all');
+    if(!reserved.rows.length)throw new ApiError('Your queue is full: one render and up to two waiting jobs. Wait for a result to save.',409);
+  }catch(e){if(e instanceof ApiError)throw e;throw new ApiError('The queue could not reserve this request. Refresh before retrying.',409);}
   try {
     await claimGpuSession(userId,input.provider,input.auto_session_id,input.request_id,request);
   } catch(error) {

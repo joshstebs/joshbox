@@ -44,5 +44,7 @@ jobs:
       - run: node scripts/prepare-cloudflare-staging.mjs
       - run: node scripts/check-cloudflare-staging.mjs
       - run: pnpm exec wrangler deploy --dry-run --config dist/server/wrangler.staging.json
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright test --project=android-360 --project=iphone-390 --project=android-412
       - run: bash scripts/check-cloudflare-local.sh
       - run: bash scripts/check-cloudflare-media-local.sh

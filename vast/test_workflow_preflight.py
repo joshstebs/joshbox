@@ -21,6 +21,20 @@ def settings(**overrides):
 
 
 class PreflightTests(unittest.TestCase):
+    def test_wan_gguf_experts_keep_the_same_adapter_checks(self):
+        data=graph('wan22-14b-fast.json')
+        for node in data.values():
+            if node['class_type']=='UNETLoader':
+                high='high_noise' in node['inputs']['unet_name']
+                node['class_type']='UnetLoaderGGUF'
+                node['inputs']={'unet_name':'wan22-i2v-a14b-'+('high' if high else 'low')+'-q4-k-s.gguf'}
+        config=settings(width=1024,height=576,frames=81,fps=16,steps=4)
+        self.assertEqual(preflight_errors(data,'wan22_14b','fast',config),[])
+        for node in data.values():
+            if node['class_type']=='LoraLoaderModelOnly' and 'high_noise' in node['inputs']['lora_name']:
+                node['inputs']['lora_name']='unverified_high_noise_lora.safetensors'
+        self.assertTrue(any('high-noise' in e for e in preflight_errors(data,'wan22_14b','fast',config)))
+
     def test_every_bundled_graph_passes_its_native_settings(self):
         cases = [
             ("minimax-h3-fast.json", "minimax_h3", "fast", settings(steps=8)),

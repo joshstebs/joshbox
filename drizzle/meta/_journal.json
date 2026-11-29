@@ -15,6 +15,13 @@
       "when": 1791391479872,
       "tag": "0001_confused_ultimatum",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1795977000000,
+      "tag": "0002_bounded_video_queue",
+      "breakpoints": true
     }
   ]
 }
