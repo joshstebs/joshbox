@@ -9,6 +9,7 @@ on:
       - 'lib/**'
       - 'public/**'
       - 'scripts/check-cloudflare*.sh'
+      - 'scripts/local-gpu-stage.mjs'
       - 'storage/**'
       - 'tests/**'
       - 'vite.cloudflare.config.ts'
