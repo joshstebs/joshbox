@@ -1,0 +1,260 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID,createHash} from 'node:crypto';
+import {readFile,mkdir} from 'node:fs/promises';
+import {chromium,expect} from '@playwright/test';
+import {createLocalStage} from '../../scripts/local-gpu-stage.mjs';
+
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jS4sAAAAASUVORK5CYII=','base64');
+const digest=value=>createHash('sha256').update(value).digest('hex');
+
+test('real built Worker and mobile studio with zero GPU/cloud costs', {timeout:180000}, async t=>{
+  const stage=await createLocalStage();
+  t.after(()=>stage.close());
+  await mkdir('test-results',{recursive:true});
+  const token=await stage.sign();
+  const headers={'cf-access-jwt-assertion':token,Origin:stage.url};
+  const call=(path,init={})=>fetch(stage.url+path,{...init,headers:{...headers,...init.headers}});
+  const poll=id=>call('/api/video/jobs/'+id);
+  const settings=(id,overrides={})=>({request_id:id,provider:'default',model:'minimax_h3',workflow_id:'default',
+    prompt:'A colourful test scene moves slowly.',negative:'',mode:'fast',width:768,height:768,frames:124,fps:24,
+    steps:4,motion_bucket:127,motion_scale:1,seed:42,...overrides});
+  const submit=(id,overrides={},init={})=>{
+    const form=new FormData();form.set('settings',JSON.stringify(settings(id,overrides)));
+    form.set('image',new File([png],'input.png',{type:'image/png'}));
+    return call('/api/generate',{method:'POST',body:form,...init});
+  };
+  const clear=async()=>{
+    await stage.db.prepare('DELETE FROM jobs').run();stage.gpu.jobs.clear();
+    Object.assign(stage.gpu.state,{online:true,reject:0,failCopy:false,lostReceipt:false,malformedReceipt:false,mediaLengthOffset:0,remoteStatus:'running',power:'running'});
+    await stage.budget.prepare('UPDATE joshbox_media_budget SET enabled=1').run();
+  };
+
+  await t.test('signed authentication, owner checks and same-origin writes',async()=>{
+    assert.equal((await fetch(stage.url+'/api/studio')).status,401);
+    for(const bad of [token.slice(0,-8)+'invalid!',await stage.sign({email:'intruder@joshbox.test'}),
+      await stage.sign({}, {audience:'wrong-stage'}),await stage.sign({}, {expires:1})]) {
+      assert.equal((await call('/api/studio',{headers:{'cf-access-jwt-assertion':bad}})).status,401);
+    }
+    assert.equal((await fetch(stage.url+'/api/studio',{headers:{'cf-access-authenticated-user-email':'owner@joshbox.test'}})).status,401);
+    assert.equal((await submit(randomUUID(),{},{headers:{Origin:'https://attacker.test'}})).status,403);
+    assert.equal(stage.gpu.state.submissions,0);
+    assert.equal((await call('/api/connection?provider=default')).status,200);
+  });
+
+  await t.test('upload, receipt, idempotency, polling, private archive and offline playback',async()=>{
+    const id=randomUUID(),before=stage.gpu.state.submissions;
+    const accepted=await submit(id);assert.equal(accepted.status,202,await accepted.clone().text());
+    assert.equal((await accepted.json()).id,id);
+    assert.equal((await submit(id)).status,202);
+    assert.equal(stage.gpu.state.submissions,before+1);
+    assert.equal(stage.gpu.jobs.get(id).imageBytes,png.length);
+    assert.equal((await (await poll(id)).json()).status,'running');
+    assert.equal((await submit(randomUUID())).status,409);
+    const otherToken=await stage.sign({}, {subject:'another-owner'});
+    for(const path of ['/api/video/jobs/'+id,'/api/media/'+id+'/0'])assert.equal((await call(path,{headers:{'cf-access-jwt-assertion':otherToken}})).status,404);
+    stage.gpu.state.remoteStatus='complete';
+    const saved=await (await poll(id)).json();assert.equal(saved.status,'complete');
+    assert.equal(saved.media[0].storage,'r2');assert.equal(saved.media[0].key,undefined);
+    const object=await stage.bucket.get('access:owner/outputs/'+id+'/0.mp4');
+    assert.equal(digest(Buffer.from(await object.arrayBuffer())),digest(stage.gpu.video));
+    stage.gpu.state.online=false;
+    const gallery=await (await call('/api/studio')).json();assert.equal(gallery.jobs[0].id,id);
+    assert.equal((await (await poll(id)).json()).status,'complete');
+    const media='/api/media/'+id+'/0';
+    const range=await call(media,{headers:{Range:'bytes=100-299'}});
+    assert.equal(range.status,206);assert.equal(range.headers.get('content-range'),'bytes 100-299/'+stage.gpu.video.length);
+    assert.deepEqual(Buffer.from(await range.arrayBuffer()),stage.gpu.video.subarray(100,300));
+    const suffix=await call(media,{headers:{Range:'bytes=-12'}});assert.equal(suffix.status,206);
+    assert.deepEqual(Buffer.from(await suffix.arrayBuffer()),stage.gpu.video.subarray(-12));
+    for(const value of ['bytes=999999999-','bytes=50-20','bytes=0-3,8-10','bytes=-0']){
+      const invalid=await call(media,{headers:{Range:value}});assert.equal(invalid.status,416);
+      assert.equal(invalid.headers.get('cache-control'),'private, no-store');
+    }
+    const download=await call(media+'?download');assert.equal(download.status,200);
+    assert.match(download.headers.get('content-disposition'),/^attachment;/);
+    assert.match(download.headers.get('cache-control'),/private, no-store/);
+    assert.equal(digest(Buffer.from(await download.arrayBuffer())),digest(stage.gpu.video));
+    assert.equal((await fetch(stage.url+media)).status,401);
+    assert.equal((await call(media,{headers:{'cf-access-jwt-assertion':otherToken}})).status,404);
+  });
+
+  await t.test('failed archive retries without a second generation',async()=>{
+    await clear();const id=randomUUID(),before=stage.gpu.state.submissions;
+    assert.equal((await submit(id)).status,202);
+    Object.assign(stage.gpu.state,{remoteStatus:'complete',failCopy:true});
+    assert.equal((await poll(id)).status,502);
+    assert.equal((await stage.db.prepare('SELECT status FROM jobs WHERE id=?').bind(id).first()).status,'running');
+    stage.gpu.state.failCopy=false;
+    assert.equal((await (await poll(id)).json()).status,'complete');
+    assert.equal(stage.gpu.state.submissions,before+1);
+  });
+
+  await t.test('lost receipt recovery, vanished job and explicit release',async()=>{
+    await clear();let id=randomUUID();stage.gpu.state.lostReceipt=true;
+    assert.equal((await submit(id)).status,502);
+    assert.equal((await stage.db.prepare('SELECT status FROM jobs WHERE id=?').bind(id).first()).status,'uncertain');
+    const before=stage.gpu.state.submissions;
+    assert.equal((await submit(id)).status,202);assert.equal(stage.gpu.state.submissions,before);
+    stage.gpu.state.remoteStatus='complete';assert.equal((await (await poll(id)).json()).status,'complete');
+    await clear();id=randomUUID();assert.equal((await submit(id)).status,202);
+    stage.gpu.jobs.delete(id);assert.equal((await (await poll(id)).json()).status,'failed');
+    id=randomUUID();assert.equal((await submit(id)).status,202);
+    assert.equal((await (await call('/api/video/jobs/'+id,{method:'POST'})).json()).status,'failed');
+    assert.equal((await submit(randomUUID())).status,202);
+  });
+
+  await t.test('malformed receipt remains recoverable and concurrent polls archive once',async()=>{
+    await clear();const id=randomUUID();stage.gpu.state.malformedReceipt=true;
+    assert.equal((await submit(id)).status,502);
+    assert.equal((await stage.db.prepare('SELECT status FROM jobs WHERE id=?').bind(id).first()).status,'uncertain');
+    stage.gpu.state.remoteStatus='complete';const before=stage.gpu.state.mediaReads;
+    const results=await Promise.all([poll(id),poll(id),poll(id)]);
+    assert.ok((await Promise.all(results.map(r=>r.json()))).some(j=>j.status==='complete'));
+    assert.equal((await (await poll(id)).json()).status,'complete');
+    assert.equal(stage.gpu.state.mediaReads,before+1);
+  });
+
+  await t.test('short transfer cannot become a saved video; next copy recovers',async()=>{
+    await clear();const id=randomUUID();assert.equal((await submit(id)).status,202);
+    Object.assign(stage.gpu.state,{remoteStatus:'complete',mediaLengthOffset:12});
+    assert.equal((await poll(id)).status,502);
+    assert.equal((await stage.db.prepare('SELECT status FROM jobs WHERE id=?').bind(id).first()).status,'running');
+    stage.gpu.state.mediaLengthOffset=0;
+    assert.equal((await (await poll(id)).json()).status,'complete');
+  });
+
+  await t.test('refusals, Fast-only LoRA, expiry, failed render and closed storage budget',async()=>{
+    for(const reject of [401,409,422,503]){
+      await clear();stage.gpu.state.reject=reject;const id=randomUUID();
+      assert.ok([409,422,502].includes((await submit(id)).status));
+      assert.equal((await stage.db.prepare('SELECT status FROM jobs WHERE id=?').bind(id).first()).status,'failed');
+    }
+    await clear();assert.equal((await submit(randomUUID(),{lora_id:'m3_v1',mode:'quality'})).status,422);
+    await clear();let id=randomUUID();assert.equal((await submit(id)).status,202);
+    stage.gpu.state.remoteStatus='failed';assert.equal((await (await poll(id)).json()).status,'failed');
+    await clear();id=randomUUID();assert.equal((await submit(id)).status,202);
+    await stage.db.prepare('UPDATE jobs SET updated_at=0,created_at=0 WHERE id=?').bind(id).run();
+    assert.equal((await (await poll(id)).json()).status,'failed');
+    await clear();await stage.budget.prepare('UPDATE joshbox_media_budget SET enabled=0').run();
+    const before=stage.gpu.state.submissions;assert.equal((await submit(randomUUID())).status,503);
+    assert.equal(stage.gpu.state.submissions,before);
+  });
+
+  await t.test('real instance routes simulate start, unfinished-job stop guard, stop and restart',async()=>{
+    await clear();stage.gpu.state.power='stopped';
+    const change=action=>call('/api/instances',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({provider:'vast',action,confirm:'vast:'+action})});
+    assert.equal((await change('start')).status,200);
+    assert.equal(stage.gpu.state.power,'running');
+    const id=randomUUID();assert.equal((await submit(id,{provider:'vast'})).status,202);
+    assert.equal((await change('stop')).status,409);
+    await call('/api/video/jobs/'+id,{method:'POST'});
+    assert.equal((await change('stop')).status,200);assert.equal(stage.gpu.state.power,'stopped');
+    assert.equal((await call('/api/connection?provider=vast')).status,502);
+    assert.equal((await change('start')).status,200);assert.equal((await call('/api/connection?provider=vast')).status,200);
+    assert.deepEqual(stage.gpu.state.powerCalls,['running','stopped','running']);
+  });
+
+  await t.test('GCP signed control requests: cap, startup transition, stop guard and overdue shutdown',async()=>{
+    await clear();const change=action=>call('/api/instances',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({provider:'gcp',action,confirm:'gcp:'+action})});
+    stage.gcp.seconds=7200;assert.equal((await change('start')).status,409);assert.equal(stage.gcp.calls.length,0);
+    stage.gcp.seconds=5400;assert.equal((await change('start')).status,200);assert.equal(stage.gcp.status,'STAGING');
+    assert.equal((await change('start')).status,409);
+    stage.gcp.status='RUNNING';stage.gcp.startedAt=new Date().toISOString();
+    const id=randomUUID();assert.equal((await submit(id,{provider:'gcp'})).status,202);
+    assert.equal((await change('stop')).status,409);
+    // Stale work cannot keep the spend ceiling open forever.
+    await stage.db.prepare('UPDATE jobs SET updated_at=0,created_at=0 WHERE id=?').bind(id).run();
+    assert.equal((await change('stop')).status,200);
+    stage.gcp.status='RUNNING';stage.gcp.startedAt=new Date(Date.now()-3*3600000).toISOString();
+    const auto=await (await call('/api/instances?provider=gcp')).json();
+    assert.equal(auto.autoStopped,true);assert.equal(stage.gcp.status,'TERMINATED');
+    stage.gcp.reject=true;assert.equal((await call('/api/instances?provider=gcp')).status,502);stage.gcp.reject=false;
+    assert.deepEqual(stage.gcp.calls,['start','stop','stop']);
+  });
+
+  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  for(const viewport of [{width:360,height:740},{width:412,height:915},{width:740,height:360}]) {
+    await t.test(`mobile ${viewport.width}x${viewport.height}: real upload → reload → archive → seek → offline download`,async()=>{
+      await clear();const before=stage.gpu.state.submissions;
+      const context=await browser.newContext({viewport,isMobile:true,hasTouch:true,acceptDownloads:true});
+      await context.addCookies([{name:'CF_Authorization',value:token,url:stage.url,httpOnly:true,sameSite:'Lax'}]);
+      const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
+      try {
+        await page.goto(stage.url+'/studio.html');
+        await page.locator('#fastMode').click();
+        await page.locator('#positivePrompt').fill('A colourful scene moves slowly in the breeze.');
+        await page.locator('#sourceImage').setInputFiles({name:'input.png',mimeType:'image/png',buffer:png});
+        await page.locator('#adultOnly').check();
+        await expect(page.locator('#generate')).toBeEnabled();
+        const [receipt]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==='/api/generate'),page.locator('#generate').click()]);
+        assert.equal(receipt.status(),202);const {id}=await receipt.json();
+        await page.reload();
+        assert.equal((await stage.db.prepare('SELECT id FROM jobs WHERE id=?').bind(id).first()).id,id);
+        assert.equal(stage.gpu.state.submissions,before+1);
+        stage.gpu.state.remoteStatus='complete';
+        await expect(page.locator('#previewTag')).toHaveText('SAVED TO PRIVATE GALLERY',{timeout:20000});
+        stage.gpu.state.online=false;
+        await page.reload();
+        await expect(page.locator('#previewTag')).toHaveText('SAVED TO PRIVATE GALLERY');
+        await page.locator('#playVideo').click();
+        await expect.poll(()=>page.locator('#videoPlayer').evaluate(v=>v.duration)).toBe(3);
+        await page.locator('#videoPlayer').evaluate(async v=>{v.pause();v.currentTime=2;await new Promise(done=>v.addEventListener('seeked',done,{once:true}));});
+        assert.ok(await page.locator('#videoPlayer').evaluate(v=>v.currentTime>=1.9));
+        const [download]=await Promise.all([page.waitForEvent('download'),page.locator('#download').click()]);
+        assert.equal(digest(await readFile(await download.path())),digest(stage.gpu.video));
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+        assert.deepEqual(errors,[]);assert.equal(stage.gpu.state.submissions,before+1);
+        await page.screenshot({path:resolveScreenshot(viewport.width),fullPage:true});
+      } finally {await context.close();}
+    });
+  }
+});
+
+function resolveScreenshot(width){return 'test-results/zero-gpu-'+width+'.png';}
+
+test('managed GCP Stop recovers after releasing a job on the same VM boot', {timeout:30000}, async t=>{
+  const stage=await createLocalStage({managedGcp:true});
+  t.after(()=>stage.close());
+  const token=await stage.sign();
+  const headers={'cf-access-jwt-assertion':token,Origin:stage.url};
+  const id=randomUUID();
+  const sessionId=randomUUID();
+  const now=Date.now();
+  const bootAt=new Date(now).toISOString();
+  Object.assign(stage.gcp,{status:'RUNNING',seconds:1800,startedAt:bootAt});
+
+  await stage.db.prepare(
+    'INSERT INTO jobs (id,user_id,kind,prompt,negative,mode,aspect,seed,status,remote_id,media,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)'
+  ).bind(id,'access:owner','video','A synthetic test prompt','','fast','portrait',42,'running','proxy:gcp:'+id,'[]',now,now).run();
+  await stage.db.prepare(
+    'INSERT INTO joshbox_gpu_sessions (id,user_id,target,instance_id,requested_at,expires_at,boot_at,job_id) VALUES (?,?,?,?,?,?,?,?)'
+  ).bind(sessionId,'access:owner','joshbox-local-test/us-central1-a/local-vm','1',now,now+1800000,bootAt,id).run();
+
+  const instances=stage.url+'/api/instances?provider=gcp';
+  const canStop=async()=> (await (await fetch(instances,{headers})).json()).canStop;
+  const stop=()=>fetch(stage.url+'/api/instances',{
+    method:'POST',headers:{...headers,'Content-Type':'application/json'},
+    body:JSON.stringify({provider:'gcp',action:'stop',confirm:'gcp:stop'}),
+  });
+
+  assert.equal(await canStop(),false);
+  assert.equal((await stop()).status,409);
+  const released=await fetch(stage.url+'/api/video/jobs/'+id,{method:'POST',headers});
+  assert.equal(released.status,200);
+  assert.equal((await released.json()).status,'failed');
+  assert.equal(await canStop(),true);
+
+  stage.gcp.startedAt=new Date(now+1000).toISOString();
+  assert.equal(await canStop(),false);
+  assert.equal((await stop()).status,409);
+  assert.deepEqual(stage.gcp.calls,[]);
+
+  stage.gcp.startedAt=bootAt;
+  assert.equal((await stop()).status,200);
+  assert.deepEqual(stage.gcp.calls,['stop']);
+  assert.equal(stage.gcp.status,'TERMINATED');
+  assert.equal((await (await fetch(instances,{headers})).json()).session.state,'ended');
+});
