@@ -12,14 +12,14 @@ Studio checks Vast.ai’s verified, rentable single-GPU offers and Google Cloud�
 
 Provider references include the [Vast.ai offer API](https://github.com/vast-ai/docs/blob/main/api-reference/openapi/yaml/search_offers.yaml), [Google Cloud Pricing API](https://docs.cloud.google.com/billing/docs/how-to/get-pricing-information-api), [regional G2 Spot SKUs](https://cloud.google.com/skus/sku-groups/spot-preemptible-g2-vms) and [Compute Engine allocation quotas](https://docs.cloud.google.com/compute/resource-usage).
 
-## Opt-in one-video GCP session
+## Opt-in managed GCP session
 
 The Studio mode is disabled by default. Enable it in an authorized, isolated environment only after verifying private R2 archival, a working GCP video proxy, and existing egress. Apply [the GPU-session schema](../storage/gpu-sessions.sql) to the private data-service D1 database, not the media budget database. Before enabling the flag, verify these conditions.
 
 1. Configure a dedicated, stopped Spot VM with the label `joshbox-auto-power=enabled`. Its recurring Compute Engine termination action must be STOP, with automatic restart and graceful shutdown disabled. Keep instance schedules and external start or stop automation off for this dedicated target. Provide existing tunnel egress and account for all independently billed resources. This feature makes no NAT, router, disk, or IAM changes.
 2. Set `JOSHBOX_GCP_AUTO_POWER=true`, `JOSHBOX_GCP_MAX_HOURLY_USD` to a positive value at or below 1, and `GCP_MAX_RUNTIME_MINUTES` to the approved cap, 10–90 minutes. The actual VM policy must fit within this cap. Use separate read credential and fixed-target start/stop IAM permissions where available. Vercel-specific workload identity is unavailable on the Worker and the current production cutover still needs a verified Google identity for power control.
-3. In Studio choose Google Cloud, refresh prices, then explicitly confirm **Start for one video**. The server re-reads quote, quota, machine identity and STOP policy and uses a durable one-session claim and a Compute Engine request ID. The UI waits for Compute Engine and the authenticated workflow capability check.
-4. One accepted render consumes the session. JoshBox requests an early stop after the result is saved to the private gallery and the same VM boot is verified. Compute Engine’s recurring deadline covers abandoned sessions, failed renders, disconnected clients and uncertain stop responses. Retained storage and independently managed egress can bill after VM stop.
+3. In Studio choose Google Cloud, refresh prices, then explicitly confirm **Start managed session**. The server re-reads quote, quota, machine identity and STOP policy and uses a durable one-session claim and a Compute Engine request ID. The UI waits for Compute Engine and the authenticated workflow capability check.
+4. A verified managed session supports up to three unfinished videos. Schedule the Worker sweep for browser-independent archiving and managed early stop. The provider STOP deadline stays in force even during a job. See the [operational acceptance runbook](JOSHBOX_OPERATIONAL_ACCEPTANCE.md).
 
 The hourly limit is an admission check against fresh catalog prices and configured overhead. Google does not offer a project-wide hard dollar cap through this API. The built-in recurring STOP policy caps the VM runtime. Vast marketplace actions remain read-only. Existing manual instance controls are separate.
 

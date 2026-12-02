@@ -19,33 +19,16 @@ issuer/audience/expiry checks and owner checks are unchanged. The local gateway
 passes its HttpOnly cookie into that verifier, including for native downloads.
 This does not prove real Cloudflare sign-in or a physical Android phone.
 
-## Current sources and deployment inspection
+## Release baseline
 
-Inspected `joshstebs/joshbox` main at `2e96106` (PR #28). The uploaded
-`joshbox-main.zip` contains the same 266 tracked files as that commit, with no
-differences. ZIP SHA-256:
-`a4cfb0e5fa9784a1d1bc83d038a8bbf51e61c58cd28652c53cdc05a1da497033`.
-The uploaded Colab report records 8 PASS / 0 FAIL / 0 SKIP, explicitly offline
-scope, and dependency conflicts. It is historical evidence, not a new render.
-Its embedded UTC timestamp is later than the task's November 28 local date;
-the contents and exact ZIP match are the basis for comparison.
+This integration suite incorporates PR #29 and PR #30 on top of the queue and
+model changes merged in PR #31. The local stage applies the same queue migration
+as the application. The staging hostname currently routes to the same Worker as
+production. Use a separate Worker, Access audience, D1, R2 bucket and test owner
+before any hosted tests that write data or inject failures.
 
-Open PRs at inspection: #2 (old bootstrap), #17 (older GCP hardening), #20
-(unmerged Vercel transfer changes), #21 (hosting feasibility). All are draft
-and reported not mergeable; none was merged or modified here. Current main
-already contains subsequent Cloudflare migration and V3 integration. These
-tests start from main, without cherry-picking those stale branches.
-
-The Vercel project is `joshbox`; its five most recent deployments returned
-BLOCKED, latest for branch `fix/vercel-transfer-budget-20261115`. Live
-Cloudflare API inspection confirmed **both** `joshbox.syllabiq.ca` and
-`joshbox-staging.syllabiq.ca` target the same `joshbox-studio` production
-Worker. No separate `joshbox-studio-staging` Worker existed. Treat the nominal
-staging hostname as production until that changes. No writes were sent there.
-
-Private storage on current main is **R2**, not Vercel Blob. This tests the
-current R2 pipeline; it does not claim to test a real Vercel Blob store. Reopening
-the blocked Vercel application or reintroducing Blob is outside this change.
+The earlier Colab and render reports are historical evidence. The current suite
+uses synthetic input and an original H.264 clip to test transport and playback.
 
 ## Run without cloud services
 
@@ -91,25 +74,27 @@ ffmpeg -f lavfi -i testsrc2=size=320x180:rate=24 -t 3 -an -c:v libx264 -pix_fmt 
 
 ## Verified integration checks
 
-`pnpm run test:integration`: **13/13 passed**, comprising the parent test and
-12 named scenarios:
+`pnpm run test:integration`: checks the following scenarios:
 
 | Check | Verified behavior |
 | --- | --- |
 | Authentication | Missing, tampered, expired, wrong-audience and wrong-email tokens refused; bare email header refused; cross-origin submission refused |
 | Upload/receipt | Actual multipart image reaches authenticated GPU contract with server-selected owner; 202 receipt saved in local D1 |
-| Duplicate/concurrent work | Repeated request ID does not resubmit; another active job receives 409; concurrent complete polls copy one output |
+| Duplicate/concurrent work | Repeated request ID does not resubmit; up to three jobs are accepted and the fourth receives 409; concurrent complete polls copy one output |
 | Owner isolation | Another signed subject cannot read the first owner's job or media; storage key is owner scoped and absent from public job response |
 | Archive/gallery | Actual MP4 passes through real archive handler into local private R2; SHA-256 of saved bytes matches fixture; gallery persists across browser reload |
 | Range/download | Exact 206 byte slice and suffix; 416 for unsatisfiable, reverse, multipart and zero-suffix ranges; download attachment bytes match fixture |
 | Offline backend | Saved job, gallery, seek and download work after the surrogate GPU returns offline errors |
+| Keep | Owner-only, same-origin requests copy a selected clip to the kept prefix. The original survives the operation. |
+| Background sweep | A scheduled Worker retries a copy outage, archives all three jobs without a browser and stops a simulated managed GCP session after the queue drains. |
+| Cancellation | ComfyUI cancellation targets only the owned pending prompt. A running or another owner’s job is refused. |
 | Copy recovery | Injected outage and short transfer never become complete; next good copy saves without another generation |
 | Receipt recovery | Lost or malformed acknowledgement records uncertain; polling recovers the accepted job without resubmission |
 | Terminal/release | Vanished job, explicit failure and expiry release the active slot; Stop monitoring releases without cancelling remote work |
 | Refusal/security | Upstream 401/409/422/503 handled; M3_V1 rejected in Quality by surrogate; real Python LoRA policy regressions remain green; closed private storage budget prevents submission |
 | Vast power | Real authenticated instance handlers use synthetic fixed-target provider replies; start/stop/restart simulated; recent work blocks stop |
 | GCP power | Real service-account signing/control code with ephemeral fake key; oversized runtime cap blocks start; STAGING blocks repeated start; stale jobs release stop; overdue runtime requests shutdown; provider refusal surfaces |
-| Mobile | 360x740, 412x915, 740x360 Chromium touch emulation: real upload, receipt, reload/resume, gallery, play, seek to 2 seconds, offline reload and native browser download; no horizontal overflow or page errors |
+| Mobile | 320x568, 360x740, 390x844, 412x915, 740x360 Chromium touch emulation: real upload, receipt, reload/resume, gallery, play, seek to 2 seconds, offline reload and native browser download; no horizontal overflow or page errors |
 
 The interactive stage defaults to manual GCP controls. A separate automated
 check seeds a managed session and verifies that releasing a stuck job restores

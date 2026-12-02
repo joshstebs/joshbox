@@ -143,10 +143,11 @@ class ProxyTests(unittest.TestCase):
                 self.assertEqual(retry.status_code,200);self.assertIn('event: completed',retry.text)
                 self.assertEqual(ComfyFixture.submits,1)
 
-    def test_second_owner_cannot_submit_on_same_gpu(self):
+    def test_full_gpu_queue_rejects_another_submission(self):
         first='different-fixture-owner'
         with patch.object(proxy.httpx,'AsyncClient',ComfyFixture), TestClient(proxy.app) as client:
-            proxy.DB.execute('INSERT INTO jobs VALUES (?,?,?,?)',(str(uuid4()),first,'running','{}'))
+            for status in ('running','queued','queued'):
+                proxy.DB.execute('INSERT INTO jobs VALUES (?,?,?,?)',(str(uuid4()),first,status,'{}'))
             proxy.DB.commit()
             try:
                 headers={'Authorization':'Bearer '+os.environ['VIDEO_PROXY_TOKEN']}
@@ -156,12 +157,75 @@ class ProxyTests(unittest.TestCase):
                 proxy.DB.execute('DELETE FROM jobs WHERE owner=?',(first,))
                 proxy.DB.commit()
 
-    def test_single_active_job_per_owner(self):
+    def test_another_generation_is_accepted_while_first_is_running(self):
+        owner='queue-fixture-owner'
+        first=str(uuid4())
+        with patch.object(proxy.httpx,'AsyncClient',ComfyFixture),patch.object(proxy.websockets,'connect',AsyncMock(side_effect=OSError('History fallback'))),TestClient(proxy.app) as client:
+            proxy.DB.execute('INSERT INTO jobs VALUES (?,?,?,?)',(first,owner,'running','{}'));proxy.DB.commit()
+            try:
+                headers={'Authorization':'Bearer '+os.environ['VIDEO_PROXY_TOKEN']}
+                response=client.post('/api/generate',headers=headers,data={'settings':json.dumps(self.settings(owner_id=owner))},files={'image':('source.png',b'\x89PNG\r\n\x1a\nfixture','image/png')})
+                self.assertEqual(response.status_code,200)
+                self.assertIn('event: completed',response.text)
+                self.assertEqual(proxy.DB.execute('SELECT status FROM jobs WHERE id=?',(first,)).fetchone()[0],'running')
+            finally:
+                proxy.DB.execute('DELETE FROM jobs WHERE owner=?',(owner,));proxy.DB.commit()
+
+    def test_cancel_only_deletes_the_owned_pending_prompt(self):
+        owner='cancel-test-owner'
+        job_id=str(uuid4())
+
+        class QueueFixture(ComfyFixture):
+            pending=[[2,'queued-prompt'], [3,'unrelated-prompt']]
+            running=[[1,'running-prompt']]
+            requested=[]
+
+            async def get(self,url,**kwargs):
+                if url.endswith('/queue'):
+                    return Reply({'queue_pending':self.pending,'queue_running':self.running})
+                return Reply({})
+
+            async def post(self,url,**kwargs):
+                self.requested.append(kwargs['json'])
+                self.pending[:]=[row for row in self.pending if row[1] not in kwargs['json']['delete']]
+                return Reply({})
+
+        with patch.object(proxy.httpx,'AsyncClient',QueueFixture), TestClient(proxy.app) as client:
+            job={'id':job_id,'status':'queued','prompt_id':'running-prompt'}
+            proxy.DB.execute('INSERT INTO jobs VALUES (?,?,?,?)',(job_id,owner,'queued',json.dumps(job)))
+            proxy.DB.commit()
+            try:
+                path=f'/api/jobs/{job_id}/cancel'
+                headers={'Authorization':'Bearer '+os.environ['VIDEO_PROXY_TOKEN']}
+                self.assertEqual(client.post(path,params={'owner_id':owner}).status_code,401)
+                self.assertEqual(client.post(path,headers=headers,params={'owner_id':'other'}).status_code,404)
+                self.assertEqual(client.post(path,headers=headers,params={'owner_id':owner}).status_code,409)
+                self.assertEqual(QueueFixture.requested,[])
+                proxy.update(job,'status',prompt_id='queued-prompt')
+                for _ in range(2):
+                    result=client.post(path,headers=headers,params={'owner_id':owner})
+                    self.assertEqual(result.status_code,200,result.text)
+                    self.assertTrue(result.json()['cancelled'])
+                self.assertEqual(QueueFixture.requested,[{'delete':['queued-prompt']}])
+                self.assertEqual(QueueFixture.pending,[[3,'unrelated-prompt']])
+                self.assertEqual(QueueFixture.running,[[1,'running-prompt']])
+            finally:
+                proxy.DB.execute('DELETE FROM jobs WHERE id=?',(job_id,))
+                proxy.DB.commit()
+
+    def test_same_owner_can_hold_separate_queue_receipts(self):
         owner='active-fixture-owner'
-        proxy.DB.execute('INSERT INTO jobs VALUES (?,?,?,?)',(str(uuid4()),owner,'uncertain','{}'));proxy.DB.commit()
-        with self.assertRaises(proxy.sqlite3.IntegrityError): proxy.DB.execute('INSERT INTO jobs VALUES (?,?,?,?)',(str(uuid4()),owner,'submitting','{}'))
-        proxy.DB.rollback()
-        proxy.DB.execute('DELETE FROM jobs WHERE owner=?',(owner,));proxy.DB.commit()
+        ids=[str(uuid4()),str(uuid4())]
+        try:
+            for job_id,status in zip(ids,('running','queued')):
+                proxy.DB.execute('INSERT INTO jobs VALUES (?,?,?,?)',(job_id,owner,status,'{}'))
+            proxy.DB.commit()
+            self.assertEqual(proxy.DB.execute('SELECT count(*) FROM jobs WHERE owner=?',(owner,)).fetchone()[0],2)
+            with self.assertRaises(proxy.sqlite3.IntegrityError):
+                proxy.DB.execute('INSERT INTO jobs VALUES (?,?,?,?)',(ids[0],owner,'queued','{}'))
+            proxy.DB.rollback()
+        finally:
+            proxy.DB.execute('DELETE FROM jobs WHERE owner=?',(owner,));proxy.DB.commit()
 
 def tearDownModule():
     proxy.DB.close()

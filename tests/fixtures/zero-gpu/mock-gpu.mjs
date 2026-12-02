@@ -13,7 +13,7 @@ export function mockGpu(token, {autoCompleteAfterMs=0}={}) {
     if (request.headers.get('authorization') !== 'Bearer ' + token) return Response.json({detail:'Unauthorized'}, {status:401});
     if (!state.online || state.power !== 'running') return Response.json({detail:'Mock GPU offline'}, {status:503});
     const url = new URL(request.url);
-    if (url.pathname === '/api/capabilities') return Response.json({connected:true, staging:true,
+    if (url.pathname === '/api/capabilities') return Response.json({connected:true, staging:true,queueCancellation:true,
       profiles:{minimax_h3:{fast:{ready:true,h3:true},quality:{ready:false}}}, workflows:[workflow], loras:[]});
     if (url.pathname === '/api/generate' && request.method === 'POST') {
       if (state.reject) return Response.json({detail:'Injected upstream refusal'}, {status:state.reject});
@@ -30,10 +30,18 @@ export function mockGpu(token, {autoCompleteAfterMs=0}={}) {
       if (state.malformedReceipt) return Response.json({status:'accepted'});
       return new Response('event: status\ndata: {"status":"queued"}\n\n', {headers:{'Content-Type':'text/event-stream'}});
     }
+    const cancel = /^\/api\/jobs\/([^/]+)\/cancel$/.exec(url.pathname);
+    if (cancel && request.method==='POST') {
+      const job=jobs.get(cancel[1]);
+      if(!job || job.owner!==url.searchParams.get('owner_id'))return Response.json({detail:'Not found'},{status:404});
+      if(state.remoteStatus!=='queued')return Response.json({detail:'The job has started'},{status:409});
+      job.cancelled=true;
+      return Response.json({cancelled:true});
+    }
     const match = /^\/api\/(jobs|media)\/([^/]+)(?:\/(\d+))?$/.exec(url.pathname);
     const job = match && jobs.get(match[2]);
     if (!job || job.owner !== url.searchParams.get('owner_id')) return Response.json({detail:'Not found'}, {status:404});
-    const status=state.remoteStatus==='running' && autoCompleteAfterMs>0 && Date.now()-job.acceptedAt>=autoCompleteAfterMs?'complete':state.remoteStatus;
+    const status=job.cancelled?'failed':state.remoteStatus==='running' && autoCompleteAfterMs>0 && Date.now()-job.acceptedAt>=autoCompleteAfterMs?'complete':state.remoteStatus;
     if (match[1] === 'jobs') return Response.json({status, step:1,total:4,
       message:state.remoteStatus==='failed'?'Injected render failure':undefined,
       media:status==='complete'?[{kind:'video',filename:'staging-sample.mp4',index:0}]:[]});

@@ -31,8 +31,9 @@ DB = sqlite3.connect(DATA / 'jobs.sqlite3', check_same_thread=False, timeout=30)
 DB.row_factory = sqlite3.Row
 DB.execute('PRAGMA journal_mode=WAL')
 DB.execute('CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, owner TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL)')
-DB.execute("CREATE UNIQUE INDEX IF NOT EXISTS active_owner ON jobs(owner) WHERE status IN ('submitting','queued','running','saving','uncertain')")
+DB.execute('DROP INDEX IF EXISTS active_owner')
 DB.commit()
+QUEUE_LIMIT = 3  # ComfyUI executes these FIFO, with one GPU render at a time.
 COMFY = os.environ.get('COMFY_URL', 'http://127.0.0.1:8188').rstrip('/')
 if urlparse(COMFY).hostname not in ('127.0.0.1', 'localhost', '::1'):
     raise RuntimeError('The wrapper must connect to local ComfyUI.')
@@ -372,7 +373,7 @@ async def capabilities():
             workflow_options.append({'id':entry['id'],'name':entry['name'],'model':entry['model'],'mode':entry['mode'],**capability})
         except HTTPException as exc:
             workflow_options.append({'id':entry['id'],'name':entry['name'],'model':entry['model'],'mode':entry['mode'],'ready':False,'missing':[str(exc.detail)],'loras':[]})
-    return {'connected': True, 'profiles': profiles, 'workflows':workflow_options, 'modes': profiles['minimax_h3']}
+    return {'connected': True, 'queueCancellation': True, 'profiles': profiles, 'workflows':workflow_options, 'modes': profiles['minimax_h3']}
 
 async def image_upload(form, field, name, limit):
     image = form.get(field)
@@ -407,15 +408,15 @@ async def generate(request: Request):
             job = {'id': job_id, 'status': 'submitting', 'settings': settings.model_dump(mode='json'), 'revision': 0, 'event': 'status', 'step': 0, 'total': 0, 'node': '', 'media': [], 'logs': []}
             try:
                 inserted = DB.execute(
-                    "INSERT INTO jobs SELECT ?,?,?,? WHERE NOT EXISTS "
-                    "(SELECT 1 FROM jobs WHERE status IN ('submitting','queued','running','saving','uncertain'))",
-                    (job_id, settings.owner_id, 'submitting', json.dumps(job)),
+                    "INSERT INTO jobs SELECT ?,?,?,? WHERE "
+                    "(SELECT COUNT(*) FROM jobs WHERE status IN ('submitting','queued','running','saving','uncertain')) < ?",
+                    (job_id, settings.owner_id, 'submitting', json.dumps(job), QUEUE_LIMIT),
                 )
                 DB.commit()
             except sqlite3.IntegrityError:
                 raise HTTPException(409, 'An active generation already exists. Refresh its status.')
             if inserted.rowcount != 1:
-                raise HTTPException(409, 'This GPU already has an active generation. Refresh its status.')
+                raise HTTPException(409, 'The GPU queue is full (three unfinished generations). Wait for a result.')
             start_task(job, graph, upload, ending)
         async def events():
             revision = -1
@@ -436,6 +437,45 @@ async def job_status(job_id: str, owner_id: str):
     job = get_job(job_id, owner_id)
     if job['status'] not in ('complete','failed'): start_task(job)
     return {k:v for k,v in job.items() if k != 'settings'}
+
+@app.post('/api/jobs/{job_id}/cancel', dependencies=[Depends(auth)])
+async def cancel_queued_job(job_id: str, owner_id: str):
+    job = get_job(job_id, owner_id)
+    if job.get('cancelled'):
+        return {'cancelled': True}
+    prompt = job.get('prompt_id')
+    unavailable = 'Only a queued job can be cancelled. It may already have started.'
+    if job['status'] != 'queued' or not prompt:
+        raise HTTPException(409, unavailable)
+    try:
+        async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
+            response = await client.get(COMFY + '/queue')
+            response.raise_for_status()
+            if not any(row[1] == prompt for row in response.json().get('queue_pending', []) if len(row) > 1):
+                raise HTTPException(409, unavailable)
+            response = await client.post(COMFY + '/queue', json={'delete': [prompt]})
+            response.raise_for_status()
+            response = await client.get(COMFY + '/queue')
+            response.raise_for_status()
+            queue = response.json()
+            history = await client.get(COMFY + '/history/' + prompt)
+            history.raise_for_status()
+            active = queue.get('queue_running', []) + queue.get('queue_pending', [])
+            if any(row[1] == prompt for row in active if len(row) > 1) or prompt in history.json():
+                raise HTTPException(409, unavailable)
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(503, 'Could not confirm cancellation with the GPU. Check the queue before retrying.')
+    current = get_job(job_id, owner_id)
+    if current.get('cancelled'):
+        return {'cancelled': True}
+    if current['status'] != 'queued':
+        raise HTTPException(409, unavailable)
+    task = tasks.get(job_id)
+    if task:
+        task.cancel()
+    update(current, 'cancelled', status='failed', cancelled=True, message='You cancelled this queued generation.')
+    return {'cancelled': True}
+
 
 @app.get('/api/media/{job_id}/{index}', dependencies=[Depends(auth)])
 async def media(job_id: str, index: int, owner_id: str):

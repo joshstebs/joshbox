@@ -6,7 +6,7 @@ export type MediaBindings = {
 };
 
 const MAX_OBJECT_BYTES = 96 * 1024 ** 2;
-const KEY = /^[a-z0-9:_-]+\/(?:inputs|outputs)\/[a-z0-9-_/.]+$/i;
+const KEY = /^(?:(?:temporary|kept)\/)?[a-z0-9:_-]+\/(?:inputs|outputs)\/[a-z0-9-_/.]+$/i;
 
 export async function writeMeteredMedia(
   bindings: MediaBindings,

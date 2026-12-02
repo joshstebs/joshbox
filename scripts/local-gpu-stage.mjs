@@ -18,7 +18,7 @@ const ownerEmail = 'owner@joshbox.test';
 const dataToken = 'local-only-data-token-000000000000000000';
 const gpuToken = 'local-only-gpu-token-0000000000000000000';
 
-export async function createLocalStage({port=0,autoCompleteAfterMs=0,managedGcp=false}={}) {
+export async function createLocalStage({port=0,autoCompleteAfterMs=0,managedGcp=false,backgroundArchive=false,keepMedia=false}={}) {
   const {privateKey,publicKey}=await generateKeyPair('RS256',{extractable:true});
   const jwk={...await exportJWK(publicKey),kid:'local-stage',alg:'RS256',use:'sig'};
   const sign = (claims={}, options={}) => new SignJWT({email:ownerEmail,...claims}).setProtectedHeader({alg:'RS256',kid:jwk.kid})
@@ -36,10 +36,10 @@ export async function createLocalStage({port=0,autoCompleteAfterMs=0,managedGcp=
     name:'joshbox-local-zero-gpu', modules, modulesRoot:moduleRoot,
     compatibilityDate:generated.compatibility_date,
     compatibilityFlags:[...generated.compatibility_flags,'nodejs_compat_populate_process_env'],
-    host:'127.0.0.1',port:0,
+    host:'127.0.0.1',port:0,unsafeTriggerHandlers:true,
     d1Databases:{MEDIA_BUDGET:'local-budget',STAGE_DATA:'local-stage-data'},
     r2Buckets:{MEDIA_BUCKET:'local-stage-private'},
-    bindings:{JOSHBOX_RUNTIME_MODE:'metered',CF_ACCESS_TEAM_DOMAIN:issuer,CF_ACCESS_AUD:'joshbox-local-stage',
+    bindings:{JOSHBOX_RUNTIME_MODE:'metered',JOSHBOX_BACKGROUND_ARCHIVE:String(backgroundArchive),JOSHBOX_KEEP_MEDIA:String(keepMedia),CF_ACCESS_TEAM_DOMAIN:issuer,CF_ACCESS_AUD:'joshbox-local-stage',
       JOSHBOX_OWNER_EMAIL:ownerEmail,DATA_SERVICE_URL:'https://data.joshbox.test',DATA_SERVICE_TOKEN:dataToken,
       VIDEO_PROXY_URL:'https://gpu.joshbox.test',VIDEO_PROXY_TOKEN:gpuToken,
       VIDEO_PROXY_VAST_URL:'https://gpu.joshbox.test',VIDEO_PROXY_VAST_TOKEN:gpuToken,
@@ -90,7 +90,7 @@ export async function createLocalStage({port=0,autoCompleteAfterMs=0,managedGcp=
   try {
     await mf.ready;
     db=await mf.getD1Database('STAGE_DATA');
-    for(const name of ['drizzle/0000_eminent_overlord.sql','drizzle/0001_confused_ultimatum.sql','storage/gpu-sessions.sql']) {
+    for(const name of ['drizzle/0000_eminent_overlord.sql','drizzle/0001_confused_ultimatum.sql','drizzle/0002_bounded_video_queue.sql','storage/gpu-sessions.sql']) {
       for(const sql of (await readFile(resolve(root,name),'utf8')).split(';').map(x=>x.replaceAll('--> statement-breakpoint','').trim()).filter(Boolean)) await db.prepare(sql).run();
     }
     const budget=await mf.getD1Database('MEDIA_BUDGET');

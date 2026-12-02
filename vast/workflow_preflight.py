@@ -62,7 +62,7 @@ def _unet_for(graph: dict[str, Any], node_id: Any, seen: set[str] | None = None)
     node = graph.get(key)
     if not isinstance(node, dict):
         return ""
-    if node.get("class_type") == "UNETLoader":
+    if node.get("class_type") in ("UNETLoader", "UnetLoaderGGUF"):
         return _literal(node.get("inputs", {}).get("unet_name"))
     source = node.get("inputs", {}).get("model")
     if isinstance(source, list) and source:
@@ -180,11 +180,17 @@ def _check_h3(graph: dict[str, Any], mode: str, settings: Any, loras: list[tuple
     return errors
 
 
+def _wan_expert(name: str) -> str:
+    # Official safetensors and the installed GGUF pack use different separators.
+    match = re.search(r"(?:^|[_-])(high|low)(?:[_-]|\.)", name.lower())
+    return match.group(1) if match else ""
+
+
 def _check_wan14(graph: dict[str, Any], mode: str, settings: Any, loras: list[tuple[str, str]]) -> list[str]:
     errors: list[str] = []
-    unets = [name for node in _of(graph, "UNETLoader")
+    unets = [name for node in _of(graph, "UNETLoader", "UnetLoaderGGUF")
              if (name := _literal(node.get("inputs", {}).get("unet_name")))]
-    if unets and (not any("high_noise" in name for name in unets) or not any("low_noise" in name for name in unets)):
+    if unets and (not any(_wan_expert(name) == "high" for name in unets) or not any(_wan_expert(name) == "low" for name in unets)):
         errors.append("Wan 2.2 14B needs both the high-noise and low-noise UNET experts.")
 
     vaes = _vae_names(graph)
@@ -198,13 +204,13 @@ def _check_wan14(graph: dict[str, Any], mode: str, settings: Any, loras: list[tu
     official_low = "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors"
     paired_fast = (
         mode == "fast"
-        and any(name == official_high and "high_noise" in _unet_for(graph, node_id)
+        and any(name == official_high and _wan_expert(_unet_for(graph, node_id)) == "high"
                 for node_id, name in loras)
-        and any(name == official_low and "low_noise" in _unet_for(graph, node_id)
+        and any(name == official_low and _wan_expert(_unet_for(graph, node_id)) == "low"
                 for node_id, name in loras)
     )
     for node_id, name in loras:
-        if "high_noise" in _unet_for(graph, node_id) and not (
+        if _wan_expert(_unet_for(graph, node_id)) == "high" and not (
             paired_fast and name == official_high
         ):
             errors.append("Do not apply an active LoRA to the high-noise Wan expert; use the low-noise expert only.")

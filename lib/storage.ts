@@ -52,3 +52,14 @@ export function readPrivate(key: string, range: string | null) {
   if (metered) return readMeteredMedia(metered, key, range);
   return legacy.readPrivate(key, range);
 }
+
+// Existing gallery entries used no retention prefix. New R2 video objects
+// share a temporary prefix so a lifecycle rule can exclude kept and legacy media.
+export function ownsOutputKey(key: unknown, user: string, job: string) {
+  const folder=user+'/outputs/'+job+'/';
+  return typeof key==='string' && ['', 'temporary/', 'kept/'].some(prefix=>key.startsWith(prefix+folder));
+}
+
+export function keepMediaEnabled() {
+  return process.env.JOSHBOX_KEEP_MEDIA==='true' && privateMediaBackend()==='r2';
+}

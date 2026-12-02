@@ -30,7 +30,7 @@ export async function GET(request:Request){
       const autoPower=autoPowerLimits();
       return Response.json({...status,autoPower: autoPower??{disabled:true},session,
         canStart:!!autoPower&&status.canStart&&!session?.ready&&(!session||session.state==='ended'),
-        canStop:status.canStop&&(!session||((session.ready||session.canStop) &&
+        canStop:status.canStop&&(!session||((session.ready||('canStop' in session && session.canStop)) &&
           (await blockingJobs(user,provider)).length===0))},
       {headers:{'Cache-Control':'private, no-store'}});
     }
