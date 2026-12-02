@@ -1,0 +1,23 @@
+name: JoshBox Hosting Preflight
+on:
+  pull_request:
+    paths:
+      - 'scripts/estimate-joshbox-hosting.mjs'
+      - 'tests/hosting-cost.test.mjs'
+      - '.github/workflows/hosting-preflight.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cost-scenarios:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test illustrative R2/Workers cost scenarios
+        run: node --test tests/hosting-cost.test.mjs
+      - name: Print sample 20GB R2 Standard estimate (offline only)
+        run: node scripts/estimate-joshbox-hosting.mjs 20
