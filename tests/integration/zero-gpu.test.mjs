@@ -285,10 +285,10 @@ test('managed GCP Stop recovers after releasing a job on the same VM boot', {tim
   assert.deepEqual(stage.gcp.calls,[]);
 
   stage.gcp.startedAt=bootAt;
-  stage.gcp.reject=true;
+  stage.gcp.rejectStop=true;
   assert.equal((await stop()).status,502);
   assert.deepEqual(stage.gcp.calls,[]);
-  stage.gcp.reject=false;
+  stage.gcp.rejectStop=false;
   assert.equal(await canStop(),true);
   assert.equal((await stop()).status,200);
   assert.deepEqual(stage.gcp.calls,['stop']);

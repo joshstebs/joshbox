@@ -4,10 +4,12 @@
 
 | Resource | When it bills | Approx. |
 |---|---|---|
-| Cloud NAT gateway | **always**, while it exists | $0.044/h ≈ **$32 USD/mo** |
+| Public Cloud NAT | Assigned VMs, processed data and external IPs are billed separately | $0.0014 per assigned VM-hour through 32 VMs, $0.045 per GiB processed, and $0.005 per address-hour |
 | Boot disk (200 GB pd-balanced) | always, even stopped | ≈ **$22 USD/mo** (Toronto) |
 | VM compute (g2-standard-16 spot) | only while running | ≈ **$0.46/h** |
 | Snapshots | while they exist | ≈ $0.026/GB-mo |
+
+Use the [Google Cloud pricing table](https://cloud.google.com/vpc/network-pricing#cloud-nat) and project billing records for current rates and actual assigned VM and address counts. At published rates, one Public NAT address retained for 30 days costs $3.60. The other figures below are planning examples from the older Toronto runbook.
 
 The Cloudflare tunnel software is free. It needs outbound internet, which this
 private VM only gets through Cloud NAT — so NAT is required **while the box
@@ -23,13 +25,14 @@ pnpm gpu:status    # shows state and the current idle cost
 pnpm gpu:snapshot  # one-off disk snapshot (billed; delete it yourself later)
 ```
 
-Preflight and startup require the verified project, zone, and VM name.
+All GPU commands require the verified project, zone, and VM name.
 The NAT checks also require the verified router, NAT name, and subnet.
 
 ```text
 GCP_INSTANCE_PROJECT  GCP_INSTANCE_ZONE  GCP_INSTANCE_NAME
 GCP_NAT_ROUTER        GCP_NAT_NAME       GCP_NAT_SUBNET
 GCP_DISK_GB           GCP_DISK_USD_PER_GB_MONTH
+GCP_NAT_PUBLIC_IP_COUNT   # optional verified count for idle storage estimates
 ```
 
 `down` deletes the NAT only when it can confirm **both** facts: the instance is
@@ -54,9 +57,7 @@ two things can end the bill:
    is enforced by the hypervisor even when Vercel, the VM guest or the browser
    is unavailable. Both `gpu:up` and the Studio's Start button refuse to proceed
    without it.
-2. **Studio's idle-stop**, which runs only when the app polls
-   `GET /api/instances`. No polling, no stop. It also declines to stop while a
-   recent unfinished job for that provider exists.
+2. **Managed early stop**, which can run after private archival through the opted-in Worker schedule. The legacy maximum-runtime fallback runs when Studio polls and declines to stop while active jobs can still finish.
 
 With no cap configured and no app polling, a VM started from `gcloud` bills
 until a human stops it. Treat the cap as required, not optional.
@@ -66,13 +67,6 @@ until a human stops it. Treat the cap as required, not optional.
 A VM with no external IP has no outbound route without NAT. Starting it with
 NAT absent leaves `cloudflared` unable to connect, so JoshBox shows the GPU
 offline. The script recreates NAT in about ten seconds on `up`.
-
-## Cheaper alternative, not enabled
-
-Replacing NAT with a static external IP costs roughly $7 USD/mo while stopped
-(plus ~$4 when running) instead of $32, but it opens an inbound path to the VM
-and requires TLS termination plus firewall restrictions. That trade was not
-taken; it remains available if the cost matters more than the exposure.
 
 ## Snapshot policy
 

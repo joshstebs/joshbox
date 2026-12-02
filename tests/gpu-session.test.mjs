@@ -14,13 +14,13 @@ test('region derives from a zone', () => {
 });
 
 test('idle cost separates disk from NAT', () => {
-  const withNat = idleCostUsd({ diskGb: 200, natPresent: true });
+  const withNat = idleCostUsd({ diskGb: 200, natPresent: true, natPublicIpCount: 1 });
   const withoutNat = idleCostUsd({ diskGb: 200, natPresent: false });
   assert.equal(withoutNat.disk, 22);
   assert.equal(withoutNat.nat, 0);
-  assert.equal(withNat.total, 53.68);
-  // Removing NAT is the whole point: it must dominate the saving.
-  assert.ok(withNat.total - withoutNat.total > 30);
+  assert.equal(withNat.nat, 3.6);
+  assert.equal(withNat.total, 25.6);
+  assert.equal(idleCostUsd({ diskGb: 200, natPresent: true }).total, null);
 });
 
 test('gpu:up requires a recurring Compute Engine STOP cap', () => {
@@ -96,11 +96,11 @@ esac
   }
 });
 
-test('preflight and startup refuse to guess the live GPU target', () => {
+test('GPU commands refuse to guess the live GPU target', () => {
   const env = {...process.env};
   for (const name of ['GCP_INSTANCE_PROJECT', 'GCP_INSTANCE_ZONE', 'GCP_INSTANCE_NAME']) delete env[name];
   const script = fileURLToPath(new URL('../scripts/gpu-session.mjs', import.meta.url));
-  for (const command of ['preflight', 'up']) {
+  for (const command of ['preflight', 'up', 'down', 'status', 'snapshot']) {
     const result = spawnSync(process.execPath, [script, command], {env, encoding: 'utf8'});
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Set the verified GPU target/);

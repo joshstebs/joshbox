@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Manage the GPU session lifecycle so Cloud NAT only bills while the box runs.
+// Manage a verified GPU and its private egress for an approved session.
 //
 //   node scripts/gpu-session.mjs up        create NAT if needed, start the VM
 //   node scripts/gpu-session.mjs down      stop the VM, delete NAT if unused
@@ -16,19 +16,20 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 const config = {
-  project: process.env.GCP_INSTANCE_PROJECT || 'project-1c4c68c8-0b14-481a-80a',
-  zone: process.env.GCP_INSTANCE_ZONE || 'northamerica-northeast2-a',
-  instance: process.env.GCP_INSTANCE_NAME || 'joshbox-gcp-toronto',
-  router: process.env.GCP_NAT_ROUTER || 'joshbox-nane2-router',
-  nat: process.env.GCP_NAT_NAME || 'joshbox-nane2-nat',
+  project: process.env.GCP_INSTANCE_PROJECT,
+  zone: process.env.GCP_INSTANCE_ZONE,
+  instance: process.env.GCP_INSTANCE_NAME,
+  router: process.env.GCP_NAT_ROUTER,
+  nat: process.env.GCP_NAT_NAME,
   network: process.env.GCP_NAT_NETWORK || 'default',
   subnet: process.env.GCP_NAT_SUBNET,
   diskGb: Number(process.env.GCP_DISK_GB || '200'),
 };
 
-// Toronto pd-balanced is ~$0.11/GB-month; NAT is $0.044/hour while it exists.
+// Toronto pd-balanced is an example disk rate. Public NAT charges for
+// assigned VMs, traffic and external addresses separately.
 const DISK_USD_PER_GB_MONTH = Number(process.env.GCP_DISK_USD_PER_GB_MONTH || '0.11');
-const NAT_USD_PER_HOUR = 0.044;
+const NAT_PUBLIC_IP_USD_PER_HOUR = 0.005;
 
 export function regionForZone(zone) {
   const match = /^([a-z]+-[a-z]+\d+)-[a-z]$/.exec(zone || '');
@@ -36,10 +37,12 @@ export function regionForZone(zone) {
   return match[1];
 }
 
-export function idleCostUsd({ diskGb, natPresent, diskUsdPerGbMonth = DISK_USD_PER_GB_MONTH }) {
+export function idleCostUsd({ diskGb, natPresent, natPublicIpCount, diskUsdPerGbMonth = DISK_USD_PER_GB_MONTH }) {
   const disk = diskGb * diskUsdPerGbMonth;
-  const nat = natPresent ? NAT_USD_PER_HOUR * 24 * 30 : 0;
-  return { disk: round(disk), nat: round(nat), total: round(disk + nat) };
+  const nat = natPresent === false ? 0 : natPresent === true &&
+    Number.isSafeInteger(natPublicIpCount) && natPublicIpCount >= 0
+    ? NAT_PUBLIC_IP_USD_PER_HOUR * natPublicIpCount * 24 * 30 : null;
+  return { disk: round(disk), nat: nat === null ? null : round(nat), total: nat === null ? null : round(disk + nat) };
 }
 
 function round(value) {
@@ -73,13 +76,6 @@ function instanceStatus() {
     `--zone=${config.zone}`, `--project=${config.project}`, '--format=value(status)',
   ], { allowFailure: true });
   return ok ? out : 'MISSING';
-}
-
-function routerExists() {
-  return gcloud([
-    'compute', 'routers', 'describe', config.router,
-    `--region=${regionForZone(config.zone)}`, `--project=${config.project}`,
-  ], { allowFailure: true }).ok;
 }
 
 function natExists() {
@@ -204,7 +200,7 @@ function startInstance(status) {
 function requireSessionTarget() {
   const variables = ['GCP_INSTANCE_PROJECT', 'GCP_INSTANCE_ZONE', 'GCP_INSTANCE_NAME'];
   const missing = variables.filter(name => !process.env[name]?.trim());
-  if (missing.length) throw new Error('Set the verified GPU target before checking or starting a session: ' + missing.join(', '));
+  if (missing.length) throw new Error('Set the verified GPU target before using this command: ' + missing.join(', '));
 }
 
 function verifyRuntimeCap() {
@@ -217,7 +213,7 @@ function verifyRuntimeCap() {
   if (!cap.configured) {
     throw new Error(
       `Refusing to start: no recurring Compute Engine STOP limit within ${maxMinutes} minutes (saw ${cap.action}). ` +
-        'The Studio idle-stop depends on the app polling, so it cannot replace this cap. Set it first, then rerun up:\n' +
+        'Early shutdown depends on Studio or its scheduled Worker, so it cannot replace this cap. Set it first, then rerun up:\n' +
         `  gcloud compute instances set-scheduling ${config.instance} --zone=${config.zone} --project=${config.project} ` +
         '--max-run-duration=<approved-duration> --instance-termination-action=STOP',
     );
@@ -261,8 +257,9 @@ function up() {
 }
 
 function down() {
-  const status = instanceStatus();
-  if (status === 'RUNNING' || status === 'STAGING') {
+  requireSessionTarget();
+  const state = instanceStatus();
+  if (state === 'RUNNING' || state === 'STAGING') {
     console.log(`stopping ${config.instance}`);
     gcloud(['compute', 'instances', 'stop', config.instance, `--zone=${config.zone}`,
       `--project=${config.project}`, '--quiet']);
@@ -275,6 +272,11 @@ function down() {
   }
   // Re-read: only a confirmed TERMINATED instance makes the NAT idle.
   const finalStatus = instanceStatus();
+  if (!config.router || !config.nat || !config.subnet) {
+    console.log('NAT was left in place because its dedicated session profile is missing.');
+    statusReport(finalStatus, null);
+    return;
+  }
   const others = otherInstancesInRegion();
   if (!natRemovable(finalStatus, others)) {
     const reason = finalStatus !== 'TERMINATED'
@@ -286,20 +288,30 @@ function down() {
   } else {
     removeNat();
   }
-  report();
+  status();
+}
+
+function statusReport(state, nat) {
+  console.log(`instance ${config.instance}: ${state}`);
+  console.log(`NAT: ${nat === null ? 'unverified' : nat ? 'present' : 'absent'}`);
+  const ipCount = process.env.GCP_NAT_PUBLIC_IP_COUNT;
+  const cost = idleCostUsd({ diskGb: config.diskGb, natPresent: nat,
+    natPublicIpCount: ipCount ? Number(ipCount) : undefined });
+  console.log(`estimated disk: $${cost.disk} USD/mo. ` + (cost.total === null
+    ? 'Verify the billed external NAT addresses before estimating idle networking.'
+    : `With idle NAT addresses: $${cost.total} USD/mo, excluding snapshots and other resources.`));
+  if (state !== 'TERMINATED') console.log('GPU compute may also be billing while the instance is up.');
 }
 
 function status() {
-  const status = instanceStatus();
-  const nat = natExists();
-  console.log(`instance ${config.instance}: ${status}`);
-  console.log(`router ${config.router}: ${routerExists() ? 'present' : 'absent'} · NAT: ${nat ? 'present (billing)' : 'absent'}`);
-  const cost = idleCostUsd({ diskGb: config.diskGb, natPresent: nat });
-  console.log(`estimated idle cost: $${cost.total} USD/mo (disk $${cost.disk} + NAT $${cost.nat})`);
-  if (status !== 'TERMINATED') console.log('GPU compute may also be billing while the instance is up.');
+  requireSessionTarget();
+  const state = instanceStatus();
+  const nat = config.router && config.nat && config.subnet ? !!sessionNat() : null;
+  statusReport(state, nat);
 }
 
 function snapshot() {
+  requireSessionTarget();
   const name = `${config.instance}-manual-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}`;
   const disk = gcloud(['compute', 'instances', 'describe', config.instance, `--zone=${config.zone}`,
     `--project=${config.project}`, '--format=value(disks[0].source.basename())']).out;
@@ -307,12 +319,6 @@ function snapshot() {
   gcloud(['compute', 'snapshots', 'create', name, `--source-disk=${disk}`, `--source-disk-zone=${config.zone}`,
     `--storage-location=${regionForZone(config.zone)}`, `--project=${config.project}`, '--quiet']);
   console.log(`created ${name}`);
-}
-
-function report() {
-  const nat = natExists();
-  const cost = idleCostUsd({ diskGb: config.diskGb, natPresent: nat });
-  console.log(`idle cost now: $${cost.total} USD/mo · instance ${instanceStatus()}`);
 }
 
 // Only run when executed directly; importing for tests must be side-effect free.

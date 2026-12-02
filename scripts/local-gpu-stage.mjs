@@ -25,7 +25,7 @@ export async function createLocalStage({port=0,autoCompleteAfterMs=0,managedGcp=
     .setIssuer(issuer).setAudience(options.audience??'joshbox-local-stage').setSubject(options.subject??'owner')
     .setIssuedAt().setExpirationTime(options.expires??'1h').sign(privateKey);
   const gpu=mockGpu(gpuToken,{autoCompleteAfterMs}), blockedEgress=[];
-  const gcp={status:'TERMINATED',seconds:5400,startedAt:null,calls:[],reject:false};
+  const gcp={status:'TERMINATED',seconds:5400,startedAt:null,calls:[],reject:false,rejectStop:false};
   const gcpPath='/compute/v1/projects/joshbox-local-test/zones/us-central1-a/instances/local-vm';
   let db;
   const generated=JSON.parse(await readFile(resolve(root,'dist/server/wrangler.json'),'utf8'));
@@ -66,7 +66,7 @@ export async function createLocalStage({port=0,autoCompleteAfterMs=0,managedGcp=
       }
       if(url.origin==='https://oauth2.googleapis.com' && url.pathname==='/token')return MFResponse.json({access_token:'local-compute-token'});
       if(url.origin==='https://compute.googleapis.com' && [gcpPath,gcpPath+'/start',gcpPath+'/stop'].includes(url.pathname)) {
-        if(gcp.reject || request.headers.get('authorization')!=='Bearer local-compute-token')return MFResponse.json({error:'Injected provider refusal'},{status:403});
+        if(gcp.reject || (gcp.rejectStop && request.method==='POST' && url.pathname.endsWith('/stop')) || request.headers.get('authorization')!=='Bearer local-compute-token')return MFResponse.json({error:'Injected provider refusal'},{status:403});
         if(request.method==='POST') {
           const action=url.pathname.split('/').pop();gcp.calls.push(action);
           gcp.status=action==='start'?'STAGING':'TERMINATED';
