@@ -15,10 +15,12 @@ export async function GET(request:Request,{params}:{params:Promise<{id:string;in
     if((media.storage??'blob')!==privateMediaBackend())throw new ApiError('This file is stored in another Studio deployment.',409);
     const object=await readPrivate(media.key,request.headers.get('range'));
     if(!object||object.status===404)throw new ApiError('Output not found.',404);
-    if(object.status===416)return object;
     const headers=new Headers(object.headers);
     headers.set('Cache-Control','private, no-store');
     headers.set('X-Content-Type-Options','nosniff');
+    // Unsatisfiable ranges can disclose the private object's size too. Keep
+    // their responses under the same cache policy as successful playback.
+    if(object.status===416)return new Response(null,{status:416,headers});
     const ext=typeof media.filename==='string'?media.filename.split('.').pop()?.replace(/[^a-z0-9]/gi,''):'mp4';
     headers.set('Content-Disposition',`${new URL(request.url).searchParams.has('download')?'attachment':'inline'}; filename="joshbox-${id}.${ext||'mp4'}"`);
     return new Response(object.body,{status:object.status,headers});
