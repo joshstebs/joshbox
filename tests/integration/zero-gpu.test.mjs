@@ -82,6 +82,13 @@ test('real built Worker and mobile studio with zero GPU/cloud costs', {timeout:1
     assert.match(download.headers.get('content-disposition'),/^attachment;/);
     assert.match(download.headers.get('cache-control'),/private, no-store/);
     assert.equal(digest(Buffer.from(await download.arrayBuffer())),digest(stage.gpu.video));
+    const signed=await (await call(media+'?sign',{method:'POST'})).json();
+    assert.match(signed.url,/download=1&expires=\d+&sig=[a-f0-9]{64}$/);
+    assert.equal((await call(signed.url,{headers:{Range:'bytes=0-11'}})).status,206);
+    assert.equal((await fetch(stage.url+signed.url)).status,401);
+    assert.equal((await call(signed.url,{headers:{'cf-access-jwt-assertion':otherToken}})).status,403);
+    assert.equal((await call(signed.url.replace(/sig=./,'sig=z'))).status,403);
+    assert.equal((await call(signed.url.replace(/expires=\d+/,'expires=0'))).status,403);
     assert.equal((await fetch(stage.url+media)).status,401);
     assert.equal((await call(media,{headers:{'cf-access-jwt-assertion':otherToken}})).status,404);
     assert.equal((await call(media,{method:'POST',headers:{'cf-access-jwt-assertion':otherToken}})).status,404);
@@ -218,26 +225,27 @@ test('real built Worker and mobile studio with zero GPU/cloud costs', {timeout:1
     assert.equal(stage.gpu.state.submissions,before);
   });
 
-  await t.test('real instance routes simulate start, unfinished-job stop guard, stop and restart',async()=>{
+  await t.test('Vast routes refuse an unfunded start and preserve the unfinished-job stop guard',async()=>{
     await clear();stage.gpu.state.power='stopped';
     const change=action=>call('/api/instances',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({provider:'vast',action,confirm:'vast:'+action})});
-    assert.equal((await change('start')).status,200);
-    assert.equal(stage.gpu.state.power,'running');
+    assert.equal((await change('start')).status,409);
+    assert.equal(stage.gpu.state.power,'stopped');
+    stage.gpu.state.power='running';
     const id=randomUUID();assert.equal((await submit(id,{provider:'vast'})).status,202);
     assert.equal((await change('stop')).status,409);
     await call('/api/video/jobs/'+id,{method:'POST'});
     assert.equal((await change('stop')).status,200);assert.equal(stage.gpu.state.power,'stopped');
     assert.equal((await call('/api/connection?provider=vast')).status,502);
-    assert.equal((await change('start')).status,200);assert.equal((await call('/api/connection?provider=vast')).status,200);
-    assert.deepEqual(stage.gpu.state.powerCalls,['running','stopped','running']);
+    assert.equal((await change('start')).status,409);
+    assert.deepEqual(stage.gpu.state.powerCalls,['stopped']);
   });
 
-  await t.test('GCP signed control requests: cap, startup transition, stop guard and overdue shutdown',async()=>{
+  await t.test('GCP signed control requests refuse unfunded starts and status reads never stop an instance',async()=>{
     await clear();const change=action=>call('/api/instances',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({provider:'gcp',action,confirm:'gcp:'+action})});
     stage.gcp.seconds=7200;assert.equal((await change('start')).status,409);assert.equal(stage.gcp.calls.length,0);
-    stage.gcp.seconds=5400;assert.equal((await change('start')).status,200);assert.equal(stage.gcp.status,'STAGING');
+    stage.gcp.seconds=5400;assert.equal((await change('start')).status,409);assert.equal(stage.gcp.status,'TERMINATED');
     assert.equal((await change('start')).status,409);
     stage.gcp.status='RUNNING';stage.gcp.startedAt=new Date().toISOString();
     const id=randomUUID();assert.equal((await submit(id,{provider:'gcp'})).status,202);
@@ -247,9 +255,41 @@ test('real built Worker and mobile studio with zero GPU/cloud costs', {timeout:1
     assert.equal((await change('stop')).status,200);
     stage.gcp.status='RUNNING';stage.gcp.startedAt=new Date(Date.now()-3*3600000).toISOString();
     const auto=await (await call('/api/instances?provider=gcp')).json();
-    assert.equal(auto.autoStopped,true);assert.equal(stage.gcp.status,'TERMINATED');
+    assert.equal(auto.status,'RUNNING');assert.equal(stage.gcp.status,'RUNNING');
     stage.gcp.reject=true;assert.equal((await call('/api/instances?provider=gcp')).status,502);stage.gcp.reject=false;
-    assert.deepEqual(stage.gcp.calls,['start','stop','stop']);
+    assert.deepEqual(stage.gcp.calls,['stop']);
+  });
+
+  await t.test('existing-provider selection matches workflow, memory and complete rates without making changes',async()=>{
+    await clear();
+    stage.gcp.status='RUNNING';
+    const url='/api/gpu-orchestration?model=minimax_h3&mode=fast&minutes=20&minVramGiB=24';
+    const result=await (await call(url)).json();
+    assert.equal(result.recommended,'gcp');
+    assert.ok(result.candidates.find(item=>item.provider==='gcp').estimatedUsd < result.candidates.find(item=>item.provider==='vast').estimatedUsd);
+    assert.equal((await (await call(url.replace('=24','=48'))).json()).recommended,null);
+    assert.equal((await (await call(url+'&lora=m3_v1')).json()).recommended,null);
+    assert.equal((await fetch(stage.url+url)).status,401);
+    assert.deepEqual(stage.gcp.calls,['stop']);
+  });
+
+  await t.test('HMCC read token exposes owned queue telemetry and cannot control the GPU or access Studio',async()=>{
+    await clear();
+    const id=randomUUID();
+    assert.equal((await submit(id,{provider:'vast'})).status,202);
+    await poll(id);
+    const url=stage.url+'/api/ops/v1/status';
+    assert.equal((await fetch(url)).status,401);
+    const creds={Authorization:'Bearer '+stage.opsToken};
+    assert.equal((await fetch(stage.url+'/api/studio',{headers:creds})).status,401);
+    assert.equal((await fetch(stage.url+'/api/instances',{method:'POST',headers:creds})).status,401);
+    const report=await (await fetch(url,{headers:creds})).json();
+    assert.equal(report.version,1);
+    assert.equal(report.queue[0].id,id);
+    assert.deepEqual(report.queue[0].progress,{step:1,total:4});
+    assert.ok(report.providers.every(provider=>provider.actualUsd===null));
+    assert.equal(report.storage.basis,'cumulative-reservations');
+    assert.equal(JSON.stringify(report).includes('A colourful test scene'),false);
   });
 
   const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
@@ -450,4 +490,59 @@ test('cron confirms an unused managed boot and stops it without a browser status
   assert.deepEqual(stage.gcp.calls,['stop']);
   assert.equal(stage.gcp.status,'TERMINATED');
   assert.deepEqual(stage.blockedEgress,[]);
+});
+
+test('funded GCP start reserves one durable worst-case cost and reconciles a lost provider receipt', {timeout:45000},async t=>{
+  const stage=await createLocalStage({managedGcp:true,backgroundArchive:true,funding:{credit:0.2,max:0.2,fixed:0.075}});
+  t.after(()=>stage.close());
+  stage.gcp.seconds=1800;
+  const token=await stage.sign();
+  const headers={'cf-access-jwt-assertion':token,Origin:stage.url,'Content-Type':'application/json'};
+  const start=id=>fetch(stage.url+'/api/instances',{method:'POST',headers,body:JSON.stringify({
+    provider:'gcp',action:'start',confirm:'gcp:start',sessionId:id,acceptedHourly:0.35,
+  })});
+  assert.equal((await start(randomUUID())).status,409,'a running Vast instance blocks a second managed GPU');
+  stage.gpu.state.power='stopped';
+  stage.gcp.seconds=3600;
+  assert.equal((await start(randomUUID())).status,409,'native provider cutoff is required');
+  stage.gcp.seconds=1800;
+  stage.gcp.loseStartReceipt=true;
+  const id=randomUUID(),other=randomUUID();
+  const first=await start(id);
+  assert.equal(first.status,502,await first.clone().text());
+  const held=await stage.db.prepare('SELECT reserved_micros,quote_hourly_micros,operation,closed_at FROM joshbox_gpu_sessions WHERE id=?').bind(id).first();
+  assert.equal(held.operation,null);
+  assert.equal(held.closed_at,null);
+  assert.ok(held.reserved_micros>100000&&held.reserved_micros<200000);
+  assert.equal((await start(other)).status,409);
+  assert.deepEqual(stage.gcp.calls,['start']);
+  await stage.db.prepare('UPDATE joshbox_gpu_sessions SET expires_at=? WHERE id=?').bind(Date.now()-1,id).run();
+  assert.equal((await stage.mf.dispatchFetch('http://localhost/cdn-cgi/handler/scheduled')).status,200);
+  assert.ok((await stage.db.prepare('SELECT closed_at FROM joshbox_gpu_sessions WHERE id=?').bind(id).first()).closed_at);
+  assert.equal((await start(other)).status,409,'an ambiguous reservation stays charged against the funding envelope');
+  assert.deepEqual(stage.gcp.calls,['start']);
+  assert.deepEqual(stage.blockedEgress,[]);
+});
+
+test('one of two concurrent funded starts is accepted and the provider receipt is durable', {timeout:30000},async t=>{
+  const stage=await createLocalStage({managedGcp:true,backgroundArchive:true,funding:{credit:1,max:0.25,fixed:0.075}});
+  t.after(()=>stage.close());
+  stage.gpu.state.power='stopped';
+  stage.gcp.seconds=1800;
+  const headers={'cf-access-jwt-assertion':await stage.sign(),Origin:stage.url,'Content-Type':'application/json'};
+  const ids=[randomUUID(),randomUUID()];
+  const responses=await Promise.all(ids.map(sessionId=>fetch(stage.url+'/api/instances',{method:'POST',headers,body:JSON.stringify({
+    provider:'gcp',action:'start',confirm:'gcp:start',sessionId,acceptedHourly:0.35,
+  })})));
+  assert.deepEqual(responses.map(response=>response.status).sort(),[200,409]);
+  const id=ids[responses.findIndex(response=>response.status===200)];
+  const stored=await stage.db.prepare('SELECT operation,reserved_micros FROM joshbox_gpu_sessions WHERE id=?').bind(id).first();
+  assert.equal(stored.operation,'local-operation');
+  assert.ok(stored.reserved_micros>0);
+  assert.deepEqual(stage.gcp.calls,['start']);
+  assert.equal(stage.gcp.status,'STAGING');
+  Object.assign(stage.gcp,{status:'RUNNING',startedAt:new Date().toISOString()});
+  const observed=await (await fetch(stage.url+'/api/instances?provider=gcp',{headers})).json();
+  assert.equal(observed.session.id,id);
+  assert.equal(observed.session.ready,true);
 });

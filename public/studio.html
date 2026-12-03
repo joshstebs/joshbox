@@ -27,7 +27,7 @@
         <small id="instanceCost" class="gpu-cost">Stopped instances can still incur disk charges. Starting a GPU may begin hourly compute charges.</small>
       </div>
     </section>
-    <details class="panel mb-6 gpu-market"><summary>Compare GPU prices</summary><div class="gpu-control-body"><p id="gpuQuoteStatus" class="hint" role="status">Checking provider quotes…</p><div id="gpuOffers" class="gpu-offers"></div><button id="refreshGpuQuotes" class="button subtle" type="button">Refresh prices</button></div></details>
+    <details class="panel mb-6 gpu-market"><summary>Compare GPU prices</summary><div class="gpu-control-body"><p id="gpuQuoteStatus" class="hint" role="status">Checking provider quotes…</p><div id="gpuOffers" class="gpu-offers"></div><button id="refreshGpuQuotes" class="button subtle" type="button">Refresh prices</button><button id="findReadyGpu" class="button subtle" type="button">Use lowest-cost ready GPU</button><p id="readyGpuResult" class="hint" role="status"></p></div></details>
     <section aria-label="Quick pick setups" class="quick-section mb-6"><div class="flex justify-between items-center mb-3"><h2 class="text-sm font-semibold">Quick picks</h2><span class="text-xs text-slate-500">Settings presets · no automatic installs</span></div><div id="quickPicks" class="quick-bar"></div></section>
     <div class="studio-grid grid lg:grid-cols-[minmax(360px,0.95fr)_minmax(400px,1.3fr)] gap-6 items-start">
       <section id="controlsSection" class="panel"><div class="panel-title"><h2>Scene controls</h2><span id="selectedModel" class="text-xs text-slate-400">MiniMax H3</span></div>

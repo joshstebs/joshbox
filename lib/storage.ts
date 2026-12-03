@@ -24,6 +24,18 @@ export async function checkPrivateMediaWritable() {
   if (metered) await assertMediaWriteCapacity(metered.budget);
 }
 
+export async function privateMediaUsage() {
+  const metered=mediaBindings();
+  if(!metered)return null;
+  const row=await metered.budget.prepare(`
+    SELECT enabled,max_bytes AS maxBytes,reserved_bytes AS reservedBytes,
+           max_puts AS maxWrites,reserved_puts AS reservedWrites,
+           max_reads AS maxReads,reserved_reads AS reservedReads
+    FROM joshbox_media_budget WHERE id=1
+  `).first<{enabled:number;maxBytes:number;reservedBytes:number;maxWrites:number;reservedWrites:number;maxReads:number;reservedReads:number}>();
+  return row?{...row,enabled:row.enabled===1,basis:'cumulative-reservations'}:null;
+}
+
 export async function storePrivate(
   key: string,
   body: ArrayBuffer | ReadableStream<Uint8Array>,

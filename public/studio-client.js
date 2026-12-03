@@ -47,7 +47,7 @@ function applyCapabilities(){
   for(const el of [$('steps'),$('stepsSlider')]){el.min=stepRange[0];el.max=stepRange[1];el.step=stepRange[2];}
   $('stepsSlider').value=$('steps').value;
   $('provider').disabled=state.busy||state.submitting||state.unresolved;
-  $('generate').disabled=state.submitting||state.unresolved||unfinishedJobs().length>=3||unfinishedJobs().some(j=>j.status==='uncertain')||(state.busy&&!!session)||!connected||!info?.ready||loraRequired||waiting;
+  $('generate').disabled=state.submitting||state.unresolved||unfinishedJobs().length>=3||unfinishedJobs().some(j=>j.status==='uncertain')||!connected||!info?.ready||loraRequired||waiting;
   $('fastMode').disabled=state.submitting||(connected&&!profile('fast')?.ready);
   $('qualityMode').disabled=state.submitting||(connected&&!profile('quality')?.ready);
   $('boost').disabled=state.submitting||!connected||!profile('fast')?.ready;
@@ -528,6 +528,31 @@ function renderGenerationCost(){
   parts.push('Disk charges can continue after shutdown.');
   $('generationCostDetails').textContent=parts.join(' · ');
 }
+async function selectReadyGpu(){
+  const button=$('findReadyGpu'), feedback=$('readyGpuResult');
+  if(state.busy||state.unresolved||state.submitting||button.disabled)return;
+  const selection=()=>[state.preset.model,state.mode,state.workflowId,state.loraId].join('/');
+  const current=selection();
+  const estimate=state.quotes?.offers?.find(offer=>offer.target&&offer.provider==='gcp');
+  const minutes=Math.ceil((estimate?estimateFor(estimate,true)?.renderMinutes?.[1]??45:45)+1);
+  const query=new URLSearchParams({model:state.preset.model,mode:state.mode,workflow:state.workflowId,minutes:String(Math.min(120,minutes))});
+  if(state.loraId)query.set('lora',state.loraId);
+  button.disabled=true;feedback.textContent='Checking configured providers and workflow…';
+  try{
+    const result=await api('/api/gpu-orchestration?'+query);
+    if(current!==selection()||state.busy||state.unresolved||state.submitting){feedback.textContent='Selection changed. Check again for the current workflow.';return;}
+    const selected=result.candidates.find(item=>item.provider===result.recommended);
+    if(!selected){feedback.textContent=result.candidates.map(item=>providerLabels[item.provider]+': '+item.blocker).join(' ');return;}
+    if(state.provider!==selected.provider){
+      state.provider=selected.provider;$('provider').value=selected.provider;state.instanceStatus=null;
+      try{localStorage.setItem('joshbox-provider',state.provider);}catch{}
+      // Preserve the model, workflow and LoRA the server just checked while reconnecting.
+      void checkConnection();void checkInstance();
+    }
+    feedback.textContent=providerLabels[selected.provider]+' selected. '+money(selected.estimatedUsd)+' USD estimated for '+minutes+' min.';
+  }catch(error){feedback.textContent=error.message;}
+  finally{button.disabled=false;}
+}
 async function refreshGpuQuotes(){
   const current=++quoteRequest;
   $('refreshGpuQuotes').disabled=true;
@@ -609,16 +634,15 @@ async function checkInstance(){
     $('instanceDescription').textContent=result.configured?result.name+' · '+providerLabels[provider]:'Add this instance’s ID and private API credentials in the JoshBox server configuration.';
     const facts=[];
     if(result.estimatedHourlyUsd!=null)facts.push('≈$'+result.estimatedHourlyUsd.toFixed(2)+'/hr'+(provider==='gcp'?' configured reference':''));
-    if(result.autoPower?.minutes)facts.push('Up to three unfinished videos · '+result.autoPower.minutes+' min maximum · '+moneyRate(result.autoPower.hourlyUsd)+' start ceiling');
+    if(result.autoPower?.minutes)facts.push('Up to three unfinished videos · '+result.autoPower.minutes+' min maximum · '+money(result.autoPower.maxSessionUsd??0)+' shared session ceiling');
     if(result.session?.state)facts.push(result.session.message||'Managed session '+result.session.state);
     if(result.elapsedMinutes>0)facts.push(result.elapsedMinutes+' min running');
-    if(result.estimatedCostUsd>0)facts.push('≈$'+result.estimatedCostUsd.toFixed(2)+' spent');
+    if(result.estimatedCostUsd>0)facts.push('≈$'+result.estimatedCostUsd.toFixed(2)+' estimated compute');
     if(provider==='gcp'&&result.status==='RUNNING'){
       if(result.runtimeGuard?.deadline)facts.push('Google Cloud shutdown '+new Date(result.runtimeGuard.deadline).toLocaleTimeString());
       else facts.push('Google Cloud shutdown deadline unavailable');
-      if(result.autoStopAt)facts.push('Studio checks for overdue idle VM after '+new Date(result.autoStopAt).toLocaleTimeString());
     }
-    if(provider==='gcp'&&result.status==='TERMINATED'){
+    if(['terminated','stopped'].includes(result.status.toLowerCase())){
       facts.push(result.startBlockedReason||'If dedicated NAT was removed, restore it during the GPU session using the GCP runbook');
     }
     $('instanceCost').textContent=(result.autoStopped?result.message+' ':'')+(facts.length?facts.join(' · ')+'. ':'')+'Storage charges may continue while stopped.';
@@ -636,7 +660,7 @@ async function changeInstance(action){
   const auto=action==='start'&&provider==='gcp'&&status.autoPower;
   const quote=auto&&state.quotes?.offers?.find(offer=>offer.target&&offer.provider==='gcp');
   if(auto&&(!freshQuote(quote)||quote.hourlyUsd==null))return;
-  const terms=auto?'Hourly limit '+moneyRate(auto.hourlyUsd)+'. Current quote '+moneyRate(quote.hourlyUsd)+'. Google Cloud stops the VM within '+auto.minutes+' minutes. Disk charges can continue after shutdown.':action==='start'?'GPU usage charges may begin.':'Only do this after your video is safely archived. Storage charges may continue.';
+  const terms=auto?'Session limit '+money(auto.maxSessionUsd??0)+' USD. Current quote '+moneyRate(quote.hourlyUsd)+'. Google Cloud stops the VM within '+auto.minutes+' minutes. Disk charges can continue after shutdown.':action==='start'?'GPU usage charges may begin.':'Only do this after your video is safely archived. Storage charges may continue.';
   if(!window.confirm((action==='start'?'Start ':'Stop ')+label+' instance “'+target+'”? '+terms))return;
   state.instanceBusy=true;instanceControls();
   try{
@@ -647,6 +671,7 @@ async function changeInstance(action){
   finally{state.instanceBusy=false;instanceControls(state.instanceStatus);}
 }
 $('refreshGpuQuotes').onclick=()=>void refreshGpuQuotes();
+$('findReadyGpu').onclick=()=>void selectReadyGpu();
 $('refreshInstance').onclick=()=>{bootChecks=0;void checkInstance();};
 $('startInstance').onclick=()=>void changeInstance('start');
 $('stopInstance').onclick=()=>void changeInstance('stop');

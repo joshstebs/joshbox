@@ -1,8 +1,8 @@
 
 import {ApiError} from './server';
-import {configuredVideoProviders} from './video-proxy';
+import {configuredVideoProviders,expectedWrapperIdentity,videoProxy} from './video-proxy';
 import {checkPrivateMediaWritable} from './storage';
-import {gcpReadContext, gcpRequest} from './cloud-gpu';
+import {gcpReadContext, gcpRequest, gpuStatus} from './cloud-gpu';
 import {queryDataService} from './data-client.mts';
 import {googleQuotes} from './gpu-markets';
 import {CLAIM_GPU_STOP_SQL, STOP_GUARD_MS} from './job-state.mts';
@@ -19,6 +19,22 @@ function limits() {
   return {hourlyUsd, minutes};
 }
 export const autoPowerLimits = () => autoPowerEnabled() ? limits() : null;
+
+function startFunding(minutes: number,now=Date.now()) {
+  if(process.env.JOSHBOX_BACKGROUND_ARCHIVE!=='true'||process.env.JOSHBOX_RUNTIME_MODE!=='metered')return null;
+  const allowanceUsd=decimal(process.env.JOSHBOX_GCP_VERIFIED_CREDIT_USD);
+  const maxSessionUsd=decimal(process.env.JOSHBOX_GCP_MAX_SESSION_USD);
+  const fixedUsd=decimal(process.env.JOSHBOX_GCP_MAX_FIXED_SESSION_USD);
+  const expires=Date.parse(process.env.JOSHBOX_GCP_START_AUTHORIZED_UNTIL??'');
+  if(!allowanceUsd||!maxSessionUsd||fixedUsd===null||!Number.isFinite(expires)||
+    now+(minutes+10)*60_000>expires)return null;
+  return {allowanceUsd,maxSessionUsd,fixedUsd,expires};
+}
+export function gpuStartPolicy(){
+  const guard=autoPowerLimits();
+  const funding=guard&&startFunding(guard.minutes);
+  return guard&&funding?{...guard,maxSessionUsd:funding.maxSessionUsd}:null;
+}
 
 type Session = {
   id: string; target: string; instanceId: string; requestedAt: number; expiresAt: number;
@@ -54,7 +70,12 @@ function dedicatedSpot(instance: Instance, minutes: number) {
 export async function startGpuSession(user: string, request: Request, id: string, acceptedHourly: number) {
   const guard = autoPowerLimits();
   if (!guard) throw new ApiError('Automatic start is disabled or the hourly limit and runtime are invalid.', 503);
-  if (!configuredVideoProviders().gcp) throw new ApiError('Configure the authenticated Google Cloud video proxy before starting.', 503);
+  if (!startFunding(guard.minutes)) throw new ApiError('Verified credits and a current start authorization are required.',503);
+  if (!configuredVideoProviders().gcp||!expectedWrapperIdentity('gcp')) throw new ApiError('Configure the authenticated Google Cloud wrapper and expected identity before starting.', 503);
+  if (configuredVideoProviders().vast) {
+    const vast=await gpuStatus('vast',request).catch(()=>null);
+    if(!vast?.configured||vast.status.toLowerCase()!=='stopped')throw error('Confirm the configured Vast.ai instance is stopped before starting Google Cloud.');
+  }
   await checkPrivateMediaWritable().catch(() => {throw new ApiError('Private gallery storage must be available before starting a GPU.', 503);});
   const context = await gcpReadContext(request);
   if (!context) throw new ApiError('Google Cloud controls are unavailable.', 503);
@@ -67,18 +88,24 @@ export async function startGpuSession(user: string, request: Request, id: string
     throw error('Start requires the dedicated stopped Spot VM, a recurring STOP deadline, verified quota and a fresh price within the confirmed hourly limit.');
   }
   const now = Date.now();
+  const funding=startFunding(guard.minutes,now);
+  const exposure= Math.ceil((quote.hourlyUsd*guard.minutes/60+(funding?.fixedUsd??0))*1e6);
+  if(!funding||exposure>Math.floor(funding.maxSessionUsd*1e6))throw error('The estimated session exceeds the authorized spending limit.');
   const lock = await execute(
-    'INSERT INTO joshbox_gpu_sessions (id,user_id,target,instance_id,requested_at,expires_at) ' +
-    'SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE user_id=? AND ' + activeJobs + ') ' +
-    'AND NOT EXISTS (SELECT 1 FROM joshbox_gpu_sessions WHERE target=? AND closed_at IS NULL) ' +
+    'INSERT INTO joshbox_gpu_sessions (id,user_id,target,instance_id,requested_at,expires_at,quote_hourly_micros,reserved_micros,grant_expires_at,quoted_at) ' +
+    'SELECT ?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE created_at>? AND ' + activeJobs + ') ' +
+    'AND NOT EXISTS (SELECT 1 FROM joshbox_gpu_sessions WHERE closed_at IS NULL) ' +
+    'AND ?+COALESCE((SELECT SUM(reserved_micros) FROM joshbox_gpu_sessions WHERE grant_expires_at=?),0)<=? ' +
     'ON CONFLICT DO NOTHING RETURNING id',
-    [id,user,context.target,instance.id,now,now + (guard.minutes + 10) * 60_000,user,context.target],
+    [id,user,context.target,instance.id,now,now + (guard.minutes + 10) * 60_000,Math.ceil(quote.hourlyUsd*1e6),exposure,
+      funding.expires,Date.parse(quote.checkedAt),now-STOP_GUARD_MS,exposure,funding.expires,Math.floor(funding.allowanceUsd*1e6)],
   );
   if (!lock.length) throw error('This start is already recorded, or an active session or generation exists.');
   try {
     const latest = await context.read<Instance>(path);
     if (latest.status !== 'TERMINATED' || latest.id !== instance.id || !dedicatedSpot(latest, guard.minutes) ||
-      latest.machineType !== instance.machineType || JSON.stringify(latest.disks) !== JSON.stringify(instance.disks)) {
+      latest.machineType !== instance.machineType || JSON.stringify(latest.disks) !== JSON.stringify(instance.disks) ||
+      !startFunding(guard.minutes)) {
       const session = await owned(user);
       if (session) await end(session);
       throw error('The configured VM changed while checking the quote. Refresh before starting.');
@@ -157,6 +184,9 @@ export async function claimGpuSession(user: string, provider: VideoProvider, ses
       !deadline || Date.parse(deadline)-Date.now()<60_000) {
     throw error('The managed GPU is stopping or its shutdown deadline is too close. Refresh the instance.');
   }
+  const identity=await videoProxy('healthz',{signal:AbortSignal.timeout(5000)},false,'gcp')
+    .then(response=>response.json() as Promise<{deployment?:string}>).catch(()=>null);
+  if(!identity?.deployment||identity.deployment!==expectedWrapperIdentity('gcp'))throw error('The GPU wrapper identity could not be verified.');
   const claim = await execute(
     'UPDATE joshbox_gpu_sessions SET job_id=? WHERE id=? AND stop_requested_at IS NULL AND closed_at IS NULL RETURNING id',
     [jobId,session.id],
@@ -228,16 +258,22 @@ export async function reconcileManagedGpuSessions(request: Request) {
   if (!autoPowerEnabled()) return;
   const candidates=await execute(`
     SELECT s.user_id FROM joshbox_gpu_sessions s
-    WHERE s.closed_at IS NULL AND (s.boot_at IS NOT NULL OR s.operation IS NOT NULL)
-      AND (s.stop_requested_at IS NOT NULL OR (s.job_id IS NULL AND s.requested_at<=?) OR EXISTS (
+    WHERE s.closed_at IS NULL
+      AND (s.expires_at<=? OR s.stop_requested_at IS NOT NULL OR (s.job_id IS NULL AND s.requested_at<=?) OR EXISTS (
         SELECT 1 FROM jobs WHERE id=s.job_id AND user_id=s.user_id AND status='complete'
       ))
     ORDER BY s.requested_at LIMIT 3
-  `,[Date.now()-unusedBootMs]);
+  `,[Date.now(),Date.now()-unusedBootMs]);
   for (const [user] of candidates as [string][]) {
     try {
       let session=await owned(user);
       if(!session)continue;
+      const observed=await readSessionVm(session,request);
+      if(!observed)continue;
+      if(observed.instance.status==='TERMINATED'&&(session.bootAt||Date.now()>=session.expiresAt)){
+        await end(session);
+        continue;
+      }
       if(!session.bootAt){
         // Verify the start receipt before acting on a boot the browser never saw.
         const status=await gpuSessionStatus(user,request);

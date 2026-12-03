@@ -38,6 +38,25 @@ const viewportOf = (testInfo: { project: { use: { viewport?: { width: number; he
 
 test.beforeEach(async ({ page }) => { await stubApi(page); });
 
+test('chooses a compatible running GPU without invoking a power action',async({page})=>{
+  let powerActions=0;
+  await page.route('**/api/instances**',route=>{
+    if(route.request().method()==='POST')powerActions++;
+    return route.fulfill(stub({provider:'vast',configured:true,name:'Existing fixture',status:'running',canStart:false,canStop:true}));
+  });
+  await page.route('**/api/gpu-orchestration?**',route=>{
+    const query=new URL(route.request().url()).searchParams;
+    expect(query.get('model')).toBe('minimax_h3');
+    return route.fulfill(stub({recommended:'vast',candidates:[{provider:'vast',estimatedUsd:0.21}]}));
+  });
+  await page.goto('/studio.html');
+  await page.getByText('Compare GPU prices',{exact:true}).click();
+  await page.getByRole('button',{name:'Use lowest-cost ready GPU'}).click();
+  await expect(page.locator('#provider')).toHaveValue('vast');
+  await expect(page.locator('#readyGpuResult')).toContainText('$0.21 USD estimated');
+  expect(powerActions).toBe(0);
+});
+
 test('quote, consent and verified H3 inputs work together', async ({ page }) => {
   const quote={id:'gcp-demo',provider:'gcp',target:true,name:'g2-standard-16 · NVIDIA L4',location:'us-central1-a',vramGiB:24,ramGiB:64,vcpus:16,
     hourlyUsd:0.72,computeUsd:0.62,diskUsd:0.1,diskSize:160,quota:'pass',source:'Test catalog',availability:'Quotas pass.',
@@ -49,7 +68,7 @@ test('quote, consent and verified H3 inputs work together', async ({ page }) => 
   await page.route('**/api/instances**', route=>{
     if(route.request().method()==='POST')powerRequests++;
     return route.fulfill(stub({provider:'gcp',configured:true,name:'Test VM',status:'TERMINATED',
-      canStart:true,canStop:false,autoPower:{hourlyUsd:0.9, minutes:45}}));
+      canStart:true,canStop:false,autoPower:{hourlyUsd:0.9, minutes:45,maxSessionUsd:1}}));
   });
   const quality={id:'default',name:'Verified H3',model:'minimax_h3',mode:'quality',ready:true,
     controls:['width','height','frames','steps','seed'],fixed:{fps:24},endFrame:true};
@@ -68,7 +87,7 @@ test('quote, consent and verified H3 inputs work together', async ({ page }) => 
   await expect(page.locator('#endingFrameField')).toBeVisible();
   await expect(page.locator('#startInstance')).toBeEnabled();
   page.once('dialog', async dialog=>{
-    expect(dialog.message()).toContain('Hourly limit $0.9000/hr');
+    expect(dialog.message()).toContain('Session limit $1.00 USD');
     await dialog.dismiss();
   });
   await page.locator('#startInstance').click();

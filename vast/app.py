@@ -393,7 +393,10 @@ async def healthz():
 @app.get('/api/capabilities', dependencies=[Depends(auth)])
 async def capabilities():
     async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
-        try: (await client.get(COMFY + '/system_stats')).raise_for_status()
+        try:
+            response = await client.get(COMFY + '/system_stats')
+            response.raise_for_status()
+            devices = response.json().get('devices', [])
         except Exception: raise HTTPException(503, 'ComfyUI is not responding.')
         object_info = await installed_nodes(client)
     catalog = read_catalog()
@@ -417,7 +420,11 @@ async def capabilities():
             workflow_options.append({'id':entry['id'],'name':entry['name'],'model':entry['model'],'mode':entry['mode'],**capability})
         except HTTPException as exc:
             workflow_options.append({'id':entry['id'],'name':entry['name'],'model':entry['model'],'mode':entry['mode'],'ready':False,'missing':[str(exc.detail)],'loras':[]})
-    return {'connected': True, 'queueCancellation': True, 'profiles': profiles, 'workflows':workflow_options, 'modes': profiles['minimax_h3']}
+    gpu_memory = [device.get('vram_total') for device in devices if isinstance(device, dict) and device.get('type') in ('cuda', 'xpu')]
+    single_gpu = gpu_memory[0] if len(gpu_memory)==1 else None
+    vram = single_gpu / 1024**3 if type(single_gpu) is int and single_gpu > 0 else None
+    return {'connected': True, 'queueCancellation': True, 'deployment': os.environ.get('JOSHBOX_DEPLOYMENT_ID', '').strip()[:64], 'profiles': profiles, 'workflows':workflow_options,
+            'vramGiB': vram, 'modes': profiles['minimax_h3']}
 
 async def image_upload(form, field, name, limit):
     image = form.get(field)
@@ -483,8 +490,10 @@ async def generate(request: Request):
         await form.close()
 
 @app.get('/api/jobs/{job_id}', dependencies=[Depends(auth)])
-async def job_status(job_id: str, owner_id: str):
+async def job_status(job_id: str, owner_id: str, observe: bool = False):
     job = get_job(job_id, owner_id)
+    if observe:
+        return {key: job.get(key) for key in ('status', 'step', 'total')}
     if job['status'] not in ('complete','failed'): start_task(job)
     return {k:v for k,v in job.items() if k not in ('settings', 'submission_started')}
 

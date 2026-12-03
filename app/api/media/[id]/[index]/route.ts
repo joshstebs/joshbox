@@ -4,11 +4,16 @@ import {jobs} from '@/db/schema';
 import {owner,fail,ApiError} from '@/lib/server';
 import {readPrivate,privateMediaBackend,ownsOutputKey,keepMediaEnabled,storePrivate} from '@/lib/storage';
 import {MediaBudgetUnavailable} from '@/lib/media-budget.mts';
+import {signMediaLink,verifyMediaLink} from '@/lib/media-links';
 export const dynamic='force-dynamic';
 export async function GET(request:Request,{params}:{params:Promise<{id:string;index:string}>}){
   try{
     const userId=await owner(),{id,index}=await params;
     if(!/^\d$/.test(index))throw new ApiError('Output not found.',404);
+    const query=new URL(request.url).searchParams;
+    if((query.has('expires')||query.has('sig'))&&!await verifyMediaLink(query,userId,id,index)){
+      throw new ApiError('This download link is invalid or expired.',403);
+    }
     const job=await getDb().select().from(jobs).where(and(eq(jobs.id,id),eq(jobs.userId,userId))).get();
     const media=job?JSON.parse(job.media)[Number(index)]:null;
     if(!ownsOutputKey(media?.key,userId,id))throw new ApiError('Output not found.',404);
@@ -22,7 +27,7 @@ export async function GET(request:Request,{params}:{params:Promise<{id:string;in
     // their responses under the same cache policy as successful playback.
     if(object.status===416)return new Response(null,{status:416,headers});
     const ext=typeof media.filename==='string'?media.filename.split('.').pop()?.replace(/[^a-z0-9]/gi,''):'mp4';
-    headers.set('Content-Disposition',`${new URL(request.url).searchParams.has('download')?'attachment':'inline'}; filename="joshbox-${id}.${ext||'mp4'}"`);
+    headers.set('Content-Disposition',`${query.has('download')?'attachment':'inline'}; filename="joshbox-${id}.${ext||'mp4'}"`);
     return new Response(object.body,{status:object.status,headers});
   }catch(error){return fail(error instanceof MediaBudgetUnavailable?new ApiError(error.message,503):error);}
 }
@@ -30,6 +35,18 @@ export async function GET(request:Request,{params}:{params:Promise<{id:string;in
 export async function POST(request:Request,{params}:{params:Promise<{id:string;index:string}>}){
   try{
     const userId=await owner(request),{id,index}=await params;
+    if(new URL(request.url).searchParams.has('sign')){
+      if(!/^[0-7]$/.test(index))throw new ApiError('Output not found.',404);
+      const job=await getDb().select({media:jobs.media}).from(jobs)
+        .where(and(eq(jobs.id,id),eq(jobs.userId,userId),eq(jobs.status,'complete'))).get();
+      const media=job?JSON.parse(job.media)[Number(index)]:null;
+      if(!ownsOutputKey(media?.key,userId,id)||media.storage!=='r2'||privateMediaBackend()!=='r2'){
+        throw new ApiError('Output not found.',404);
+      }
+      const signed=await signMediaLink(userId,id,index);
+      if(!signed)throw new ApiError('Signed downloads are disabled.',503);
+      return Response.json(signed,{headers:{'Cache-Control':'private, no-store'}});
+    }
     if(!keepMediaEnabled())throw new ApiError('Keeping videos is unavailable on this deployment.',503);
     if(!/^[0-7]$/.test(index))throw new ApiError('Output not found.',404);
     const db=getDb(),scope=and(eq(jobs.id,id),eq(jobs.userId,userId),eq(jobs.status,'complete'));
