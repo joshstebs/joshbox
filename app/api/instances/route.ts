@@ -5,7 +5,7 @@ import {owner,fail,json,ApiError} from '@/lib/server';
 import {managedProvider,instanceAction} from '@/lib/instance-controls.mts';
 import {isBlockingJobStatus,blocksProvider} from '@/lib/job-state.mts';
 import {gpuStatus,gpuChange} from '@/lib/cloud-gpu';
-import {autoPowerEnabled,autoPowerLimits,gpuSessionStatus,startGpuSession,stopIdleGpuSession} from '@/lib/gpu-session';
+import {autoPowerEnabled,autoPowerLimits,gpuSessionStatus,startGpuSession,stopManagedGpuSession} from '@/lib/gpu-session';
 import {decimal} from '@/lib/gpu-quotes.mts';
 import {z} from 'zod';
 
@@ -30,7 +30,8 @@ export async function GET(request:Request){
       const autoPower=autoPowerLimits();
       return Response.json({...status,autoPower: autoPower??{disabled:true},session,
         canStart:!!autoPower&&status.canStart&&!session?.ready&&(!session||session.state==='ended'),
-        canStop:status.canStop&&(!session||session.ready)},
+        canStop:status.canStop&&(!session||((session.ready||('canStop' in session && session.canStop)) &&
+          (await blockingJobs(user,provider)).length===0))},
       {headers:{'Cache-Control':'private, no-store'}});
     }
     // Server-side maximum runtime: a started instance is stopped once its
@@ -75,7 +76,7 @@ export async function POST(request:Request){
         throw new ApiError(`A video render is still unfinished (started ${minutes} min ago). Wait for it to save, or use Stop monitoring in the Studio once it is stale.`,409);
       }
     }
-    if(provider==='gcp'&&action==='stop'&&await stopIdleGpuSession(user,request)){
+    if(provider==='gcp'&&action==='stop'&&await stopManagedGpuSession(user,request)){
       return Response.json({provider,action,accepted:true,message:'Stop requested. Storage charges may continue.'},{headers:{'Cache-Control':'private, no-store'}});
     }
     return Response.json(await gpuChange(provider,action,request),{headers:{'Cache-Control':'private, no-store'}});

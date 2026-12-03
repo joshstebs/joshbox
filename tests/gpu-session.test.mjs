@@ -14,13 +14,13 @@ test('region derives from a zone', () => {
 });
 
 test('idle cost separates disk from NAT', () => {
-  const withNat = idleCostUsd({ diskGb: 200, natPresent: true });
+  const withNat = idleCostUsd({ diskGb: 200, natPresent: true, natPublicIpCount: 1 });
   const withoutNat = idleCostUsd({ diskGb: 200, natPresent: false });
   assert.equal(withoutNat.disk, 22);
   assert.equal(withoutNat.nat, 0);
-  assert.equal(withNat.total, 53.68);
-  // Removing NAT is the whole point: it must dominate the saving.
-  assert.ok(withNat.total - withoutNat.total > 30);
+  assert.equal(withNat.nat, 3.6);
+  assert.equal(withNat.total, 25.6);
+  assert.equal(idleCostUsd({ diskGb: 200, natPresent: true }).total, null);
 });
 
 test('gpu:up requires a recurring Compute Engine STOP cap', () => {
@@ -96,11 +96,11 @@ esac
   }
 });
 
-test('preflight and startup refuse to guess the live GPU target', () => {
+test('GPU commands refuse to guess the live GPU target', () => {
   const env = {...process.env};
   for (const name of ['GCP_INSTANCE_PROJECT', 'GCP_INSTANCE_ZONE', 'GCP_INSTANCE_NAME']) delete env[name];
   const script = fileURLToPath(new URL('../scripts/gpu-session.mjs', import.meta.url));
-  for (const command of ['preflight', 'up']) {
+  for (const command of ['preflight', 'up', 'down', 'status', 'snapshot']) {
     const result = spawnSync(process.execPath, [script, command], {env, encoding: 'utf8'});
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Set the verified GPU target/);
@@ -131,5 +131,32 @@ esac
     assert.doesNotMatch(result.stdout + result.stderr, /unexpected-gcloud-call/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('managed stop claim respects active jobs and allows recovery after release', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { CLAIM_GPU_STOP_SQL, STOP_GUARD_MS } = await import('../lib/job-state.mts');
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`
+      CREATE TABLE joshbox_gpu_sessions (id TEXT, user_id TEXT, stop_requested_at INTEGER, closed_at INTEGER);
+      CREATE TABLE jobs (user_id TEXT, status TEXT, updated_at INTEGER, remote_id TEXT);
+      INSERT INTO joshbox_gpu_sessions VALUES ('session', 'owner', NULL, NULL);
+    `);
+    const now = Date.now();
+    const claim = db.prepare(CLAIM_GPU_STOP_SQL);
+    const addJob = db.prepare('INSERT INTO jobs VALUES (?, ?, ?, ?)');
+    addJob.run('someone-else', 'running', now, 'proxy:gcp:other');
+    addJob.run('owner', 'running', now, 'proxy:vast:other');
+    addJob.run('owner', 'running', now - STOP_GUARD_MS - 1, 'proxy:gcp:stale');
+    addJob.run('owner', 'archiving', now - STOP_GUARD_MS, null);
+    assert.equal(claim.get(now, 'session', now - STOP_GUARD_MS), undefined);
+
+    db.exec("UPDATE jobs SET status='failed' WHERE remote_id IS NULL");
+    assert.equal(claim.get(now, 'session', now - STOP_GUARD_MS)?.id, 'session');
+    assert.equal(claim.get(now, 'session', now - STOP_GUARD_MS), undefined);
+  } finally {
+    db.close();
   }
 });

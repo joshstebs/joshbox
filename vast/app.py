@@ -5,6 +5,7 @@ Run exactly one Uvicorn worker. The private Site supplies owner_id server-side.
 """
 import asyncio
 import copy
+import hashlib
 import json
 import os
 import re
@@ -31,6 +32,10 @@ DB = sqlite3.connect(DATA / 'jobs.sqlite3', check_same_thread=False, timeout=30)
 DB.row_factory = sqlite3.Row
 DB.execute('PRAGMA journal_mode=WAL')
 DB.execute('CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, owner TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL)')
+DB.execute("""CREATE TABLE IF NOT EXISTS job_inputs (
+    job_id TEXT PRIMARY KEY, image_name TEXT NOT NULL, image_bytes BLOB NOT NULL,
+    image_type TEXT NOT NULL, end_name TEXT, end_bytes BLOB, end_type TEXT
+)""")
 DB.execute('DROP INDEX IF EXISTS active_owner')
 DB.commit()
 QUEUE_LIMIT = 3  # ComfyUI executes these FIFO, with one GPU render at a time.
@@ -108,13 +113,22 @@ def get_job(job_id: str, owner: str | None = None):
     return json.loads(row['data'])
 
 def update(job, event, **fields):
-    job.update(fields)
-    job['event'] = event
-    job['revision'] = job.get('revision', 0) + 1
+    saved = {**job, **fields, 'event': event, 'revision': job.get('revision', 0) + 1}
     if fields.get('message'):
-        job['logs'] = (job.get('logs', []) + [{'time': time.time(), 'message': fields['message']}])[-100:]
-    DB.execute('UPDATE jobs SET status=?,data=? WHERE id=?', (job['status'], json.dumps(job), job['id']))
-    DB.commit()
+        saved['logs'] = (job.get('logs', []) + [{'time': time.time(), 'message': fields['message']}])[-100:]
+    with DB:
+        DB.execute('UPDATE jobs SET status=?,data=? WHERE id=?', (saved['status'], json.dumps(saved), job['id']))
+        if saved.get('submission_started') or saved['status'] in ('failed', 'complete'):
+            DB.execute('DELETE FROM job_inputs WHERE job_id=?', (job['id'],))
+    job.update(saved)
+
+def pending_input(job_id):
+    row = DB.execute('SELECT * FROM job_inputs WHERE job_id=?', (job_id,)).fetchone()
+    if row is None:
+        return None, None
+    image = (row['image_name'], row['image_bytes'], row['image_type'])
+    ending = (row['end_name'], row['end_bytes'], row['end_type']) if row['end_name'] else None
+    return image, ending
 
 def template_for(mode, model='minimax_h3', workflow_id='default'):
     name = 'WORKFLOW_' + MODELS[model] + '_' + mode.upper() + '_PATH'
@@ -243,37 +257,49 @@ async def archive(client, job, entry):
         try:
             async with client.stream('GET', COMFY + '/view', params=file, timeout=120) as response:
                 response.raise_for_status(); size = 0
+                digest = hashlib.sha256()
                 with partial.open('wb') as output:
                     async for chunk in response.aiter_bytes():
                         size += len(chunk)
                         if size > 512 * 1024 ** 2: raise RuntimeError('Output exceeds the 512 MB limit.')
+                        digest.update(chunk)
                         output.write(chunk)
             if size < 12: raise RuntimeError('Empty video output.')
-            partial.replace(path); saved.append({'filename': file['filename'], 'index': index, 'kind': 'video'})
+            partial.replace(path)
+            saved.append({'filename': file['filename'], 'index': index, 'kind': 'video',
+                          'bytes': size, 'sha256': digest.hexdigest()})
         finally:
             if partial.exists(): partial.unlink()
     update(job, 'completed', status='complete', media=saved, message='Video saved. Ready to download.')
 
 async def locate_receipt(client, job):
-    queue = (await client.get(COMFY + '/queue')).json()
+    response = await client.get(COMFY + '/queue')
+    response.raise_for_status()
+    queue = response.json()
     for row in queue.get('queue_running', []) + queue.get('queue_pending', []):
         if len(row) > 3 and isinstance(row[3], dict) and row[3].get('client_id') == job['id']: return row[1]
-    history = (await client.get(COMFY + '/history', params={'max_items': 100})).json()
+    response = await client.get(COMFY + '/history', params={'max_items': 100})
+    response.raise_for_status()
+    history = response.json()
     for pid, entry in history.items():
         prompt = entry.get('prompt', [])
         if len(prompt) > 3 and isinstance(prompt[3], dict) and prompt[3].get('client_id') == job['id']: return pid
     return None
 
-async def run_job(job, graph=None, upload=None, ending=None):
-    submitted = graph is None
+async def run_job(job):
+    submitted = job.get('submission_started', False)
+    graph = None
     try:
+        upload, ending = pending_input(job['id'])
+        submitted = submitted or not upload
         async with httpx.AsyncClient(timeout=20, trust_env=False) as client:
             # Connect before submitting so the first progress event is not lost.
             ws_url = COMFY.replace('http://', 'ws://').replace('https://', 'wss://') + '/ws?' + urlencode({'clientId': job['id']})
             try: ws = await websockets.connect(ws_url, open_timeout=10, max_size=2*1024**2)
             except Exception: ws = None  # History polling still confirms completion.
+            reconnect_at = time.monotonic() + 5
             try:
-                if graph is not None:
+                if not submitted:
                     response = await client.post(COMFY + '/upload/image', files={'image': upload}, data={'overwrite': 'false'}); response.raise_for_status(); info = response.json()
                     image = (info.get('subfolder', '') + '/' + info['name']).lstrip('/')
                     end_image = None
@@ -283,6 +309,9 @@ async def run_job(job, graph=None, upload=None, ending=None):
                         info = response.json()
                         end_image = (info.get('subfolder', '') + '/' + info['name']).lstrip('/')
                     graph = await workflow(Settings(**job['settings']), image, end_image)
+                    # Once this boundary is persisted, recover only through
+                    # the queue/history even when the prompt response is lost.
+                    update(job, 'status', submission_started=True, message='Sending the workflow to ComfyUI.')
                     submitted = True
                     response = await client.post(COMFY + '/prompt', json={'prompt': graph, 'client_id': job['id']})
                     if response.status_code in (400, 401, 403, 404, 422): update(job, 'error', status='failed', message='ComfyUI rejected the workflow. Verify its installed models and inputs.'); return
@@ -296,6 +325,11 @@ async def run_job(job, graph=None, upload=None, ending=None):
                 deadline = time.monotonic() + 6*3600
                 misses = 0
                 while time.monotonic() < deadline:
+                    if ws is None and time.monotonic() >= reconnect_at:
+                        try:
+                            ws = await websockets.connect(ws_url, open_timeout=2, max_size=2*1024**2)
+                        except (OSError, TimeoutError, websockets.exceptions.WebSocketException):
+                            reconnect_at = time.monotonic() + 5
                     if ws:
                         try:
                             raw = await asyncio.wait_for(ws.recv(), 2)
@@ -307,7 +341,10 @@ async def run_job(job, graph=None, upload=None, ending=None):
                                         update(job, 'progress', status='running', node=name, step=0, total=0, message='Running: ' + name)
                                     elif event == 'progress': update(job, 'progress', status='running', step=data.get('value', 0), total=data.get('max', 0))
                         except asyncio.TimeoutError: pass
-                        except Exception: await ws.close(); ws = None
+                        except (OSError, ValueError, websockets.exceptions.WebSocketException):
+                            await ws.close()
+                            ws = None
+                            reconnect_at = time.monotonic() + 5
                     else: await asyncio.sleep(2)
                     try:
                         response = await client.get(COMFY + '/history/' + job['prompt_id']); response.raise_for_status(); entry = response.json().get(job['prompt_id'])
@@ -323,12 +360,19 @@ async def run_job(job, graph=None, upload=None, ending=None):
                 update(job, 'error', status='uncertain', message='The monitor timed out. The GPU job may still be running; do not resubmit.')
             finally:
                 if ws: await ws.close()
+    except HTTPException as failure:
+        if not submitted and failure.status_code in (400, 401, 403, 404, 422):
+            update(job, 'error', status='failed', message='The workflow no longer passes validation. No render was submitted.')
+        else:
+            update(job, 'error', status='uncertain' if submitted else 'submitting',
+                   message='GPU communication was interrupted. JoshBox will check the existing job again.')
     except Exception:
-        update(job, 'error', status='uncertain' if submitted else 'failed', message='GPU communication or saving was interrupted. Refresh to reconcile the existing job; no automatic resubmission.' if submitted else 'The starting image could not be prepared. No workflow was submitted.')
+        update(job, 'error', status='uncertain' if submitted else 'submitting',
+               message='GPU communication or saving was interrupted. JoshBox will check the existing job again.')
     finally: tasks.pop(job['id'], None)
 
-def start_task(job, graph=None, upload=None, ending=None):
-    if job['id'] not in tasks: tasks[job['id']] = asyncio.create_task(run_job(job, graph, upload, ending))
+def start_task(job):
+    if job['id'] not in tasks: tasks[job['id']] = asyncio.create_task(run_job(job))
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -373,7 +417,7 @@ async def capabilities():
             workflow_options.append({'id':entry['id'],'name':entry['name'],'model':entry['model'],'mode':entry['mode'],**capability})
         except HTTPException as exc:
             workflow_options.append({'id':entry['id'],'name':entry['name'],'model':entry['model'],'mode':entry['mode'],'ready':False,'missing':[str(exc.detail)],'loras':[]})
-    return {'connected': True, 'profiles': profiles, 'workflows':workflow_options, 'modes': profiles['minimax_h3']}
+    return {'connected': True, 'queueCancellation': True, 'profiles': profiles, 'workflows':workflow_options, 'modes': profiles['minimax_h3']}
 
 async def image_upload(form, field, name, limit):
     image = form.get(field)
@@ -404,26 +448,32 @@ async def generate(request: Request):
         else:
             upload = await image_upload(form, 'image', job_id, 4_000_000)
             ending = await image_upload(form, 'end_image', job_id+'-end', 4_000_000-len(upload[1])) if 'end_image' in form else None
-            graph = await workflow(settings, 'pending.png', 'pending-end.png' if ending else None)
+            await workflow(settings, 'pending.png', 'pending-end.png' if ending else None)
             job = {'id': job_id, 'status': 'submitting', 'settings': settings.model_dump(mode='json'), 'revision': 0, 'event': 'status', 'step': 0, 'total': 0, 'node': '', 'media': [], 'logs': []}
             try:
-                inserted = DB.execute(
-                    "INSERT INTO jobs SELECT ?,?,?,? WHERE "
-                    "(SELECT COUNT(*) FROM jobs WHERE status IN ('submitting','queued','running','saving','uncertain')) < ?",
-                    (job_id, settings.owner_id, 'submitting', json.dumps(job), QUEUE_LIMIT),
-                )
-                DB.commit()
+                with DB:
+                    inserted = DB.execute(
+                        "INSERT INTO jobs SELECT ?,?,?,? WHERE "
+                        "(SELECT COUNT(*) FROM jobs WHERE status IN ('submitting','queued','running','saving','uncertain')) < ?",
+                        (job_id, settings.owner_id, 'submitting', json.dumps(job), QUEUE_LIMIT),
+                    )
+                    if inserted.rowcount == 1:
+                        DB.execute('INSERT INTO job_inputs VALUES (?,?,?,?,?,?,?)',
+                                   (job_id, *upload, *(ending or (None, None, None))))
+                    elif DB.execute('SELECT 1 FROM jobs WHERE id=?', (job_id,)).fetchone():
+                        job = get_job(job_id, settings.owner_id)
+                    else:
+                        raise HTTPException(409, 'The GPU queue is full (three unfinished generations). Wait for a result.')
             except sqlite3.IntegrityError:
-                raise HTTPException(409, 'An active generation already exists. Refresh its status.')
-            if inserted.rowcount != 1:
-                raise HTTPException(409, 'The GPU queue is full (three unfinished generations). Wait for a result.')
-            start_task(job, graph, upload, ending)
+                job = get_job(job_id, settings.owner_id)
+            if job['status'] not in ('complete','failed'):
+                start_task(job)
         async def events():
             revision = -1
             while True:
                 current = get_job(job_id, settings.owner_id)
                 if current['revision'] != revision:
-                    revision = current['revision']; public = {k:v for k,v in current.items() if k != 'settings'}
+                    revision = current['revision']; public = {k:v for k,v in current.items() if k not in ('settings', 'submission_started')}
                     yield 'event: '+current['event']+'\ndata: '+json.dumps(public)+'\n\n'
                 if current['status'] in ('complete','failed','uncertain'): break
                 yield ': heartbeat\n\n'; await asyncio.sleep(1)
@@ -436,7 +486,46 @@ async def generate(request: Request):
 async def job_status(job_id: str, owner_id: str):
     job = get_job(job_id, owner_id)
     if job['status'] not in ('complete','failed'): start_task(job)
-    return {k:v for k,v in job.items() if k != 'settings'}
+    return {k:v for k,v in job.items() if k not in ('settings', 'submission_started')}
+
+@app.post('/api/jobs/{job_id}/cancel', dependencies=[Depends(auth)])
+async def cancel_queued_job(job_id: str, owner_id: str):
+    job = get_job(job_id, owner_id)
+    if job.get('cancelled'):
+        return {'cancelled': True}
+    prompt = job.get('prompt_id')
+    unavailable = 'Only a queued job can be cancelled. It may already have started.'
+    if job['status'] != 'queued' or not prompt:
+        raise HTTPException(409, unavailable)
+    try:
+        async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
+            response = await client.get(COMFY + '/queue')
+            response.raise_for_status()
+            if not any(row[1] == prompt for row in response.json().get('queue_pending', []) if len(row) > 1):
+                raise HTTPException(409, unavailable)
+            response = await client.post(COMFY + '/queue', json={'delete': [prompt]})
+            response.raise_for_status()
+            response = await client.get(COMFY + '/queue')
+            response.raise_for_status()
+            queue = response.json()
+            history = await client.get(COMFY + '/history/' + prompt)
+            history.raise_for_status()
+            active = queue.get('queue_running', []) + queue.get('queue_pending', [])
+            if any(row[1] == prompt for row in active if len(row) > 1) or prompt in history.json():
+                raise HTTPException(409, unavailable)
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(503, 'Could not confirm cancellation with the GPU. Check the queue before retrying.')
+    current = get_job(job_id, owner_id)
+    if current.get('cancelled'):
+        return {'cancelled': True}
+    if current['status'] != 'queued':
+        raise HTTPException(409, unavailable)
+    task = tasks.get(job_id)
+    if task:
+        task.cancel()
+    update(current, 'cancelled', status='failed', cancelled=True, message='You cancelled this queued generation.')
+    return {'cancelled': True}
+
 
 @app.get('/api/media/{job_id}/{index}', dependencies=[Depends(auth)])
 async def media(job_id: str, index: int, owner_id: str):

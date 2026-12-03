@@ -10,11 +10,16 @@ test('queue bounds unfinished work, preserves idempotency and isolates owners',(
   const put=(id,owner)=>db.prepare(reserveVideoSql()).all(id,owner,'video','[]',1,'lake','','fast','landscape',1,null,null,'proxy:gcp:'+id,'queued',null,1,owner);
   for(const id of ['a','b','c'])assert.equal(put(id,'one').length,1);
   assert.equal(put('d','one').length,0);
-  assert.throws(()=>put('a','two'),/UNIQUE/);
+  assert.equal(put('a','two').length,0);
   assert.equal(put('other','two').length,1);
   db.prepare('UPDATE jobs SET status=? WHERE id=?').run('complete','a');
   assert.equal(put('d','one').length,1);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM jobs').get().n,5);
+  db.prepare('UPDATE jobs SET status=? WHERE id=?').run('failed','b');
+  const reclaim=db.prepare(reserveVideoSql(true));
+  const args=['lake','','fast','landscape',1,null,null,'proxy:vast:b','submitting',null,2,'b','one','proxy:gcp:b','failed',1,'one'];
+  assert.equal(reclaim.all(...args).length,1);
+  assert.equal(reclaim.all(...args).length,0);
   db.close();
 });
 

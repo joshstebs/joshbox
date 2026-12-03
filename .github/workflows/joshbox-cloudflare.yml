@@ -9,6 +9,7 @@ on:
       - 'lib/**'
       - 'public/**'
       - 'scripts/check-cloudflare*.sh'
+      - 'scripts/local-gpu-stage.mjs'
       - 'storage/**'
       - 'tests/**'
       - 'vite.cloudflare.config.ts'
@@ -40,11 +41,19 @@ jobs:
       - run: pnpm test
       - run: pnpm exec tsc --noEmit
       - run: pnpm run build:cloudflare
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm run test:integration
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zero-gpu-staging-evidence
+          path: test-results/zero-gpu-*.png
+          if-no-files-found: ignore
+          retention-days: 7
       - run: pnpm exec wrangler deploy --dry-run --config dist/server/wrangler.json
       - run: node scripts/prepare-cloudflare-staging.mjs
       - run: node scripts/check-cloudflare-staging.mjs
       - run: pnpm exec wrangler deploy --dry-run --config dist/server/wrangler.staging.json
-      - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm exec playwright test --project=android-360 --project=iphone-390 --project=android-412
+      - run: pnpm exec playwright test
       - run: bash scripts/check-cloudflare-local.sh
       - run: bash scripts/check-cloudflare-media-local.sh

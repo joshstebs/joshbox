@@ -131,7 +131,7 @@ export async function gcpReadContext(request: OidcRequest) {
         headers: {Authorization: 'Bearer ' + token}, redirect:'manual', cache: 'no-store',
         signal: AbortSignal.timeout(6500),
       });
-      if (!response.ok) throw new Error('Compute Engine lookup failed.');
+      if (!response.ok) throw new ApiError('Compute Engine could not verify the configured resource.',502,response.status);
       return await response.json() as T;
     },
   };

@@ -171,6 +171,142 @@ class ProxyTests(unittest.TestCase):
             finally:
                 proxy.DB.execute('DELETE FROM jobs WHERE owner=?',(owner,));proxy.DB.commit()
 
+    def test_disconnected_receipt_recovers_inputs_and_never_repeats_an_ambiguous_prompt(self):
+        from io import BytesIO
+        from starlette.datastructures import FormData, UploadFile
+
+        settings = self.settings()
+        job_id, owner = settings['request_id'], settings['owner_id']
+        accepted = b'\x89PNG\r\n\x1a\nfixture'
+
+        class LostReceipt(ComfyFixture):
+            prompts = 0
+
+            async def post(self, url, **kwargs):
+                if url.endswith('/upload/image'):
+                    assert kwargs['files']['image'][1] == accepted
+                    return await super().post(url, **kwargs)
+                self.__class__.prompts += 1
+                raise OSError('Comfy accepted the request, but the reply was lost')
+
+            async def get(self, url, **kwargs):
+                if url.endswith('/queue'):
+                    return Reply({'queue_running': [[1, 'fixture-prompt', {}, {'client_id': job_id}]]})
+                return await super().get(url, **kwargs)
+
+        async def scenario():
+            request = AsyncMock()
+            request.headers = {}
+            request.form.return_value = FormData([
+                ('settings',json.dumps(settings)),
+                ('image',UploadFile(BytesIO(accepted),filename='source.png')),
+            ])
+            with patch.object(proxy, 'start_task'):
+                response = await proxy.generate(request)
+                stream = response.body_iterator
+                self.assertIn('submitting', await anext(stream))
+                await stream.aclose()
+            self.assertEqual(proxy.pending_input(job_id)[0][1], accepted)
+
+            # Simulate the old worker exiting before its first task ran.
+            # Startup recovers the payload from the database with no client.
+            proxy.start_task(proxy.get_job(job_id,owner))
+            await proxy.tasks[job_id]
+            job = proxy.get_job(job_id,owner)
+            self.assertEqual(job['status'],'uncertain')
+            self.assertTrue(job['submission_started'])
+            self.assertEqual(proxy.pending_input(job_id),(None,None))
+
+            # The next run can find the already-issued prompt and archive its output.
+            proxy.start_task(job)
+            await proxy.tasks[job_id]
+            job = proxy.get_job(job_id,owner)
+            self.assertEqual(job['status'],'complete')
+            self.assertEqual(LostReceipt.prompts,1)
+            mp4=(proxy.DATA / job_id / '0.mp4').read_bytes()
+            self.assertEqual(job['media'][0]['bytes'],len(mp4))
+            self.assertEqual(job['media'][0]['sha256'],proxy.hashlib.sha256(mp4).hexdigest())
+
+        with patch.object(proxy.httpx,'AsyncClient',LostReceipt), patch.object(
+            proxy.websockets,'connect',AsyncMock(side_effect=OSError('History fallback'))
+        ):
+            asyncio.run(scenario())
+
+    def test_progress_websocket_reconnects_to_the_same_prompt(self):
+        from itertools import count
+        from types import SimpleNamespace
+
+        class ReconnectFixture(ComfyFixture):
+            polls = 0
+
+            async def get(self, url, **kwargs):
+                if '/history/' in url:
+                    self.__class__.polls += 1
+                    if self.polls == 1:
+                        return Reply({})
+                return await super().get(url, **kwargs)
+
+        settings = self.settings()
+        job_id = settings['request_id']
+        job = {'id':job_id, 'status':'running', 'prompt_id':'fixture-prompt', 'submission_started':True}
+        with proxy.DB:
+            proxy.DB.execute('INSERT INTO jobs VALUES (?,?,?,?)', (job_id, settings['owner_id'], 'running', json.dumps(job)))
+        broken = AsyncMock()
+        broken.recv.side_effect = OSError('WebSocket disconnected')
+        recovered = AsyncMock()
+        recovered.recv.return_value = json.dumps({'type':'progress', 'data':{'prompt_id':'fixture-prompt', 'value':2, 'max':4}})
+        connect = AsyncMock(side_effect=[broken, recovered])
+        clock = SimpleNamespace(monotonic=lambda: next(ticks), time=proxy.time.time)
+        ticks = count(0, 6)
+        with patch.object(proxy.httpx, 'AsyncClient', ReconnectFixture), patch.object(proxy.websockets, 'connect', connect), patch.object(proxy, 'time', clock):
+            asyncio.run(proxy.run_job(job))
+        self.assertEqual(connect.await_count, 2)
+        self.assertEqual(connect.await_args_list[0].args, connect.await_args_list[1].args)
+        self.assertEqual(job['status'], 'complete')
+        self.assertEqual((job['step'], job['total']), (2, 4))
+
+    def test_cancel_only_deletes_the_owned_pending_prompt(self):
+        owner='cancel-test-owner'
+        job_id=str(uuid4())
+
+        class QueueFixture(ComfyFixture):
+            pending=[[2,'queued-prompt'], [3,'unrelated-prompt']]
+            running=[[1,'running-prompt']]
+            requested=[]
+
+            async def get(self,url,**kwargs):
+                if url.endswith('/queue'):
+                    return Reply({'queue_pending':self.pending,'queue_running':self.running})
+                return Reply({})
+
+            async def post(self,url,**kwargs):
+                self.requested.append(kwargs['json'])
+                self.pending[:]=[row for row in self.pending if row[1] not in kwargs['json']['delete']]
+                return Reply({})
+
+        with patch.object(proxy.httpx,'AsyncClient',QueueFixture), TestClient(proxy.app) as client:
+            job={'id':job_id,'status':'queued','prompt_id':'running-prompt'}
+            proxy.DB.execute('INSERT INTO jobs VALUES (?,?,?,?)',(job_id,owner,'queued',json.dumps(job)))
+            proxy.DB.commit()
+            try:
+                path=f'/api/jobs/{job_id}/cancel'
+                headers={'Authorization':'Bearer '+os.environ['VIDEO_PROXY_TOKEN']}
+                self.assertEqual(client.post(path,params={'owner_id':owner}).status_code,401)
+                self.assertEqual(client.post(path,headers=headers,params={'owner_id':'other'}).status_code,404)
+                self.assertEqual(client.post(path,headers=headers,params={'owner_id':owner}).status_code,409)
+                self.assertEqual(QueueFixture.requested,[])
+                proxy.update(job,'status',prompt_id='queued-prompt')
+                for _ in range(2):
+                    result=client.post(path,headers=headers,params={'owner_id':owner})
+                    self.assertEqual(result.status_code,200,result.text)
+                    self.assertTrue(result.json()['cancelled'])
+                self.assertEqual(QueueFixture.requested,[{'delete':['queued-prompt']}])
+                self.assertEqual(QueueFixture.pending,[[3,'unrelated-prompt']])
+                self.assertEqual(QueueFixture.running,[[1,'running-prompt']])
+            finally:
+                proxy.DB.execute('DELETE FROM jobs WHERE id=?',(job_id,))
+                proxy.DB.commit()
+
     def test_same_owner_can_hold_separate_queue_receipts(self):
         owner='active-fixture-owner'
         ids=[str(uuid4()),str(uuid4())]

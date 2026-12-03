@@ -5,9 +5,9 @@ JoshBox includes the following local image-to-video packs. Existing operator wor
 | Pack ID | Model and dependencies | Bundled modes |
 | --- | --- | --- |
 | `minimax_h3` | MiniMax H3 pruned INT8 FL2VA, Qwen3-VL NVFP4 encoder, video INT8 VAE, audio FP32 VAE | Quality; Fast with official FL2V eight-step turbo LoRA |
-| `ltx13b` | LTX-Video 0.9.8 13B distilled FP8 checkpoint, T5 XXL FP16, pinned official Lightricks nodes | Fast, fixed eight-step sigma schedule |
+| `ltx13b` | LTX-Video 0.9.8 13B distilled FP8 checkpoint, T5 XXL FP16, native ComfyUI sampling nodes | Fast, fixed eight-step sigma schedule |
 | `hunyuan15` | HunyuanVideo 1.5 720p I2V CFG-distilled FP8, Qwen 2.5 VL FP8, ByT5, SigCLIP vision, Hunyuan 1.5 VAE | Quality, fixed 50 steps / CFG 1 / shift 7 |
-| `wan22_14b` | High- and low-noise I2V FP8 experts, UMT5 FP8, Wan 2.1 VAE | Quality with 30 default steps split at step 15. Fast uses the installed LightX2V pair. |
+| `wan22_14b` | High- and low-noise I2V FP8 experts or a matching pair of GGUF experts, UMT5 FP8, Wan 2.1 VAE | Quality with 30 default steps split at step 15. Fast uses the installed LightX2V pair. |
 | `wan22_5b` | Existing verified TI2V 5B FP16, UMT5 FP8, Wan 2.2 VAE | Quality, 1280×704 at 24 FPS, Wan 2.2 VAE |
 
 LTX 13B is separate from LTX 2.3. HunyuanVideo **1.5** is separate from the original HunyuanVideo model and its older GGUF files. No GGUF checkpoint is substituted into a safetensors loader. Native ComfyUI supports the bundled H3, Hunyuan, and Wan paths; Kijai wrappers are not required for these graphs. Other wrapper workflows may still be selected through private runtime settings.
@@ -22,7 +22,7 @@ bash /workspace/joshbox/vast/bootstrap_all.sh
 
 By default, the bootstrap detects complete catalog packs already present in ComfyUI and selects only those; it does not download other families. To install packs explicitly, set `JOSHBOX_MODELS` in `/workspace/joshbox.env`. The complete catalog totals well over 100 GB; use a suitably sized persistent model volume.
 
-For the instance listing in this setup, keep its existing GGUF files and model folders intact. The current Wan 14B bundled graph uses FP8 safetensors dual experts and does not load GGUF through ComfyUI-GGUF, so Wan 14B remains unavailable until a matching GGUF graph is provided. The existing Wan 5B graph can be selected only if all three expected 5B/UMT5/Wan VAE files are present; the instance notes alone do not confirm that pack.
+For the instance listing in this setup, keep its existing GGUF files and model folders intact. The bundled Wan 14B graphs use FP8 safetensors. To use existing GGUF weights, select a trusted matching API graph using ComfyUI-GGUF and verify both loader choices on the same provider. Fast also needs the matched LightX2V pair for those experts. The existing Wan 5B graph can be selected only if all three expected 5B/UMT5/Wan VAE files are present; the instance notes alone do not confirm that pack.
 
 Example to add only known local model packs; adjust after checking the files:
 

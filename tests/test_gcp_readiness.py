@@ -20,12 +20,20 @@ class GcpReadinessTests(unittest.TestCase):
 
     def stub(self, name, body):
         path = self.root / name
-        path.write_text("#!/bin/bash\n" + body)
+        path.write_text("#!/bin/bash\n" + body, newline="\n")
         path.chmod(0o700)
 
     def run_script(self, name, *args):
+        command = ["bash", str(SCRIPTS / name), *args]
+        if os.name == "nt":
+            # Git Bash prepends /mingw64/bin at startup, ahead of our mock
+            # directory. Restore mock precedence INSIDE that shell so an
+            # "offline" test can never accidentally invoke its real curl.exe.
+            command = ["bash", "-c",
+                       'export PATH="$(cygpath -u "$1"):$PATH"; shift; source "$@"',
+                       "joshbox-offline-test", str(self.root), str(SCRIPTS / name), *args]
         return subprocess.run(
-            ["bash", str(SCRIPTS / name), *args],
+            command,
             env=self.env, capture_output=True, text=True, timeout=10,
         )
 
