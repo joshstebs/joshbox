@@ -64,7 +64,9 @@ test('real built Worker and mobile studio with zero GPU/cloud costs', {timeout:1
     const object=await stage.bucket.get('temporary/access:owner/outputs/'+id+'/0.mp4');
     assert.equal(digest(Buffer.from(await object.arrayBuffer())),digest(stage.gpu.video));
     stage.gpu.state.online=false;
+    const capabilityReads=stage.gpu.state.capabilityReads;
     const gallery=await (await call('/api/studio')).json();assert.ok(gallery.jobs.some(job=>job.id===id&&job.status==='complete'));
+    assert.equal(stage.gpu.state.capabilityReads,capabilityReads);
     assert.equal((await (await poll(id)).json()).status,'complete');
     const media='/api/media/'+id+'/0';
     const range=await call(media,{headers:{Range:'bytes=100-299'}});
@@ -115,6 +117,30 @@ test('real built Worker and mobile studio with zero GPU/cloud costs', {timeout:1
     id=randomUUID();assert.equal((await submit(id)).status,202);
     assert.equal((await (await call('/api/video/jobs/'+id,{method:'POST'})).json()).status,'failed');
     assert.equal((await submit(randomUUID())).status,202);
+  });
+
+  await t.test('a missing GPU receipt during submission and after a lost reply does not fail the job',async()=>{
+    await clear();
+    const id=randomUUID();
+    let accept;
+    stage.gpu.state.waitBeforeAcceptance=new Promise(resolve=>{accept=resolve;});
+    stage.gpu.state.lostReceipt=true;
+    const receipt=submit(id);
+    try {
+      await expect.poll(async()=>(await stage.db.prepare('SELECT status FROM jobs WHERE id=?').bind(id).first())?.status).toBe('submitting');
+      await stage.db.prepare('UPDATE jobs SET updated_at=? WHERE id=?').bind(Date.now()-61_000,id).run();
+      assert.equal((await (await poll(id)).json()).status,'submitting');
+    } finally {
+      accept();
+      stage.gpu.state.waitBeforeAcceptance=null;
+    }
+    assert.equal((await receipt).status,502);
+    const remote=stage.gpu.jobs.get(id);
+    stage.gpu.jobs.delete(id);
+    assert.equal((await (await poll(id)).json()).status,'uncertain');
+    stage.gpu.jobs.set(id,remote);
+    stage.gpu.state.remoteStatus='complete';
+    assert.equal((await (await poll(id)).json()).status,'complete');
   });
 
   await t.test('queued cancellation is owner scoped and leaves a running job untouched',async()=>{

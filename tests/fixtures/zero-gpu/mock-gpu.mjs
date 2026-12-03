@@ -7,14 +7,15 @@ export function mockGpu(token, {autoCompleteAfterMs=0}={}) {
   const video = readFileSync(new URL('./sample.mp4', import.meta.url));
   const sha256=createHash('sha256').update(video).digest('hex');
   const jobs = new Map();
-  const state = { online: true, submissions: 0, mediaReads: 0, failCopy: false, reject: 0,
+  const state = { online: true, submissions: 0, capabilityReads: 0, mediaReads: 0, failCopy: false, reject: 0,
     lostReceipt: false, malformedReceipt: false, mediaLengthOffset: 0, remoteStatus: 'running', power: 'running', powerCalls: [] };
   const workflow = { id: 'default', name: 'Staging test clip (no inference)', model: 'minimax_h3',
     mode: 'fast', ready: true, controls: ['width','height','frames','steps','seed'], fixed: {fps:24} };
   async function fetch(request) {
     if (request.headers.get('authorization') !== 'Bearer ' + token) return Response.json({detail:'Unauthorized'}, {status:401});
-    if (!state.online || state.power !== 'running') return Response.json({detail:'Mock GPU offline'}, {status:503});
     const url = new URL(request.url);
+    if (url.pathname === '/api/capabilities') state.capabilityReads++;
+    if (!state.online || state.power !== 'running') return Response.json({detail:'Mock GPU offline'}, {status:503});
     if (url.pathname === '/api/capabilities') return Response.json({connected:true, staging:true,queueCancellation:true,
       profiles:{minimax_h3:{fast:{ready:true,h3:true},quality:{ready:false}}}, workflows:[workflow], loras:[]});
     if (url.pathname === '/api/generate' && request.method === 'POST') {
@@ -25,6 +26,7 @@ export function mockGpu(token, {autoCompleteAfterMs=0}={}) {
       if (!input.owner_id || !input.request_id || !image || image.size < 12) return Response.json({detail:'Missing owner or image'}, {status:422});
       // M3_V1 is Fast-only, including in this surrogate. No Quality graph is advertised.
       if (input.lora_id && (input.mode !== 'fast' || input.lora_id !== 'm3_v1')) return Response.json({detail:'LoRA unavailable for this mode'}, {status:422});
+      if (state.waitBeforeAcceptance) await state.waitBeforeAcceptance;
       const existing = jobs.get(input.request_id);
       if (existing && existing.owner !== input.owner_id) return Response.json({detail:'Not found'}, {status:404});
       if (!existing) { state.submissions++; jobs.set(input.request_id, {owner:input.owner_id, input, imageBytes:image.size,acceptedAt:Date.now()}); }

@@ -27,6 +27,12 @@ export async function reconcileVideoJob(userId: string, id: string, request: Req
   const provider=videoJobProvider(job.remoteId,id);
   if(!provider)throw new ApiError('Video job not found.',404);
   const snapshot=and(scope,eq(jobs.status,job.status),eq(jobs.updatedAt,job.updatedAt));
+  async function failCurrent(message:string){
+    const updated=await db.update(jobs).set({status:'failed',message,updatedAt:Date.now()}).where(snapshot).returning().get();
+    const current=updated??await db.select().from(jobs).where(scope).get();
+    if(!current)throw new ApiError('Video job not found.',404);
+    return Response.json(visibleJob(current),{headers:{'Cache-Control':'no-store'}});
+  }
   if(isTerminal(job.status)){
     if(job.status==='complete'&&provider==='gcp')await stopSavedGpuSession(userId,job.createdAt,request).catch(()=>false);
     return Response.json(visibleJob(job),{headers:{'Cache-Control':'no-store'}});
@@ -48,8 +54,7 @@ export async function reconcileVideoJob(userId: string, id: string, request: Req
   }
   if(!plan.length&&(isExpired(job.status,job.updatedAt)||isExpired(job.status,job.createdAt,Date.now(),STOP_GUARD_MS))){
     const message=job.status==='uncertain'?'This submission could not be confirmed and expired. Start a new generation.':'This generation expired before it finished. Start a new generation.';
-    await db.update(jobs).set({status:'failed',message,updatedAt:Date.now()}).where(snapshot);
-    return Response.json({...visibleJob({...job,status:'failed',message}),message},{headers:{'Cache-Control':'no-store'}});
+    return failCurrent(message);
   }
   let remote:Remote;
   try{
@@ -58,11 +63,14 @@ export async function reconcileVideoJob(userId: string, id: string, request: Req
   }
   catch(e){
     if(e instanceof ApiError&&(e.upstreamStatus===404||e.upstreamStatus===410)){
-      if(job.status==='submitting' && Date.now()-job.updatedAt<60_000){
-        return Response.json(visibleJob(job),{headers:{'Cache-Control':'no-store'}});
+      if(job.status==='submitting'||job.status==='uncertain'){
+        // The accepted upload can arrive after a status request has already
+        // reached the wrapper. Only the absolute expiry can release this slot.
+        const current=await db.select().from(jobs).where(scope).get();
+        if(!current)throw new ApiError('Video job not found.',404);
+        return Response.json(visibleJob(current),{headers:{'Cache-Control':'no-store'}});
       }
-      await db.update(jobs).set({status:'failed',message:GONE,updatedAt:Date.now()}).where(snapshot);
-      return Response.json({...visibleJob({...job,status:'failed',message:GONE}),message:GONE},{headers:{'Cache-Control':'no-store'}});
+      return failCurrent(GONE);
     }
     throw e;
   }
@@ -122,7 +130,12 @@ export async function reconcileVideoJob(userId: string, id: string, request: Req
     const status=remote.status==='saving'?'running':statusFromRemote(remote.status);
     if(job.status!=='archiving' || Date.now()-job.updatedAt>=archiveLockMs){
       const current=await db.update(jobs).set({status,message:remote.message??null,updatedAt:Date.now()}).where(snapshot).returning().get();
-      job=current??await db.select().from(jobs).where(scope).get()??job;
+      if(!current){
+        const latest=await db.select().from(jobs).where(scope).get();
+        if(!latest)throw new ApiError('Video job not found.',404);
+        return Response.json(visibleJob(latest),{headers:{'Cache-Control':'no-store'}});
+      }
+      job=current;
     }
   }
   if(job.status==='complete'&&provider==='gcp')await stopSavedGpuSession(userId,job.createdAt,request).catch(()=>false);

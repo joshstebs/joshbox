@@ -89,6 +89,7 @@ ffmpeg -f lavfi -i testsrc2=size=320x180:rate=24 -t 3 -an -c:v libx264 -pix_fmt 
 | Background sweep | A scheduled Worker retries a copy outage, archives all three jobs without a browser and stops a simulated managed GCP session after the queue drains. |
 | Disconnected submission | Chromium closes before it receives acknowledgement. The Worker retains the request, cron saves the clip, and a second sweep retries an ambiguous provider stop using the same request ID. The separate Python wrapper test restarts after a durable receipt and checks that a lost ComfyUI prompt reply does not lead to a duplicate. |
 | Archive integrity | A corrupted transfer is refused and remains retryable. After a private R2 write and a simulated D1 commit outage, cron recovers the verified object without the GPU. |
+| Receipt race and monitoring | Gallery requests make no GPU capability call. Missing GPU receipts cannot fail a submission still awaiting acknowledgement or reconciliation. Check status restarts the same job monitor, ignores earlier responses, and advances the next queued job. |
 | Cancellation | ComfyUI cancellation targets only the owned pending prompt. A running or another owner’s job is refused. |
 | Copy recovery | Injected outage and short transfer never become complete; next good copy saves without another generation |
 | Receipt recovery | Lost or malformed acknowledgement records uncertain; polling recovers the accepted job without resubmission |

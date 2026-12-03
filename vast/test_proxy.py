@@ -232,6 +232,39 @@ class ProxyTests(unittest.TestCase):
         ):
             asyncio.run(scenario())
 
+    def test_progress_websocket_reconnects_to_the_same_prompt(self):
+        from itertools import count
+        from types import SimpleNamespace
+
+        class ReconnectFixture(ComfyFixture):
+            polls = 0
+
+            async def get(self, url, **kwargs):
+                if '/history/' in url:
+                    self.__class__.polls += 1
+                    if self.polls == 1:
+                        return Reply({})
+                return await super().get(url, **kwargs)
+
+        settings = self.settings()
+        job_id = settings['request_id']
+        job = {'id':job_id, 'status':'running', 'prompt_id':'fixture-prompt', 'submission_started':True}
+        with proxy.DB:
+            proxy.DB.execute('INSERT INTO jobs VALUES (?,?,?,?)', (job_id, settings['owner_id'], 'running', json.dumps(job)))
+        broken = AsyncMock()
+        broken.recv.side_effect = OSError('WebSocket disconnected')
+        recovered = AsyncMock()
+        recovered.recv.return_value = json.dumps({'type':'progress', 'data':{'prompt_id':'fixture-prompt', 'value':2, 'max':4}})
+        connect = AsyncMock(side_effect=[broken, recovered])
+        clock = SimpleNamespace(monotonic=lambda: next(ticks), time=proxy.time.time)
+        ticks = count(0, 6)
+        with patch.object(proxy.httpx, 'AsyncClient', ReconnectFixture), patch.object(proxy.websockets, 'connect', connect), patch.object(proxy, 'time', clock):
+            asyncio.run(proxy.run_job(job))
+        self.assertEqual(connect.await_count, 2)
+        self.assertEqual(connect.await_args_list[0].args, connect.await_args_list[1].args)
+        self.assertEqual(job['status'], 'complete')
+        self.assertEqual((job['step'], job['total']), (2, 4))
+
     def test_cancel_only_deletes_the_owned_pending_prompt(self):
         owner='cancel-test-owner'
         job_id=str(uuid4())

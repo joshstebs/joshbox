@@ -297,6 +297,7 @@ async def run_job(job):
             ws_url = COMFY.replace('http://', 'ws://').replace('https://', 'wss://') + '/ws?' + urlencode({'clientId': job['id']})
             try: ws = await websockets.connect(ws_url, open_timeout=10, max_size=2*1024**2)
             except Exception: ws = None  # History polling still confirms completion.
+            reconnect_at = time.monotonic() + 5
             try:
                 if not submitted:
                     response = await client.post(COMFY + '/upload/image', files={'image': upload}, data={'overwrite': 'false'}); response.raise_for_status(); info = response.json()
@@ -324,6 +325,11 @@ async def run_job(job):
                 deadline = time.monotonic() + 6*3600
                 misses = 0
                 while time.monotonic() < deadline:
+                    if ws is None and time.monotonic() >= reconnect_at:
+                        try:
+                            ws = await websockets.connect(ws_url, open_timeout=2, max_size=2*1024**2)
+                        except (OSError, TimeoutError, websockets.exceptions.WebSocketException):
+                            reconnect_at = time.monotonic() + 5
                     if ws:
                         try:
                             raw = await asyncio.wait_for(ws.recv(), 2)
@@ -335,7 +341,10 @@ async def run_job(job):
                                         update(job, 'progress', status='running', node=name, step=0, total=0, message='Running: ' + name)
                                     elif event == 'progress': update(job, 'progress', status='running', step=data.get('value', 0), total=data.get('max', 0))
                         except asyncio.TimeoutError: pass
-                        except Exception: await ws.close(); ws = None
+                        except (OSError, ValueError, websockets.exceptions.WebSocketException):
+                            await ws.close()
+                            ws = None
+                            reconnect_at = time.monotonic() + 5
                     else: await asyncio.sleep(2)
                     try:
                         response = await client.get(COMFY + '/history/' + job['prompt_id']); response.raise_for_status(); entry = response.json().get(job['prompt_id'])
