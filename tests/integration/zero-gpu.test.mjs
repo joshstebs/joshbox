@@ -523,3 +523,26 @@ test('funded GCP start reserves one durable worst-case cost and reconciles a los
   assert.deepEqual(stage.gcp.calls,['start']);
   assert.deepEqual(stage.blockedEgress,[]);
 });
+
+test('one of two concurrent funded starts is accepted and the provider receipt is durable', {timeout:30000},async t=>{
+  const stage=await createLocalStage({managedGcp:true,backgroundArchive:true,funding:{credit:1,max:0.25,fixed:0.075}});
+  t.after(()=>stage.close());
+  stage.gpu.state.power='stopped';
+  stage.gcp.seconds=1800;
+  const headers={'cf-access-jwt-assertion':await stage.sign(),Origin:stage.url,'Content-Type':'application/json'};
+  const ids=[randomUUID(),randomUUID()];
+  const responses=await Promise.all(ids.map(sessionId=>fetch(stage.url+'/api/instances',{method:'POST',headers,body:JSON.stringify({
+    provider:'gcp',action:'start',confirm:'gcp:start',sessionId,acceptedHourly:0.35,
+  })})));
+  assert.deepEqual(responses.map(response=>response.status).sort(),[200,409]);
+  const id=ids[responses.findIndex(response=>response.status===200)];
+  const stored=await stage.db.prepare('SELECT operation,reserved_micros FROM joshbox_gpu_sessions WHERE id=?').bind(id).first();
+  assert.equal(stored.operation,'local-operation');
+  assert.ok(stored.reserved_micros>0);
+  assert.deepEqual(stage.gcp.calls,['start']);
+  assert.equal(stage.gcp.status,'STAGING');
+  Object.assign(stage.gcp,{status:'RUNNING',startedAt:new Date().toISOString()});
+  const observed=await (await fetch(stage.url+'/api/instances?provider=gcp',{headers})).json();
+  assert.equal(observed.session.id,id);
+  assert.equal(observed.session.ready,true);
+});
