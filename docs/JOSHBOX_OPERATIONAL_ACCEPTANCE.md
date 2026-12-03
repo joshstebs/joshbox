@@ -30,10 +30,14 @@ failure injection and authenticated browser testing.
    headroom. Confirm no browser is open when the archive arrives. A sweep
    advances at most three outstanding video jobs and never starts a GPU. It
    can stop a verified managed GCP session after the last successful archive
-   when same-boot provider credentials are available. The provable Compute
-   Engine STOP deadline remains required. A provider timeout can require
-   console confirmation. Jobs that fail or are released without a verified
-   result rely on manual stop or the independent deadline.
+   when same-boot provider credentials are available. A fresh wrapper provides
+   SHA-256 and byte length for each output. A sweep can recover a verified
+   R2 object after a lost database write without downloading it again. During
+   a copy failure the job remains in Saving and blocks normal auto-stop.
+   The sweep also checks unused managed boots after five minutes and retries
+   ambiguous stop requests with the same request ID. The independent Compute
+   Engine STOP deadline covers Worker and tunnel outages. Jobs released or
+   failed without a verified archive rely on operator stop or that deadline.
 6. Turn on `JOSHBOX_KEEP_MEDIA=true` only after reviewing the live bucket
    lifecycle and obtaining approval for any lifecycle changes. New R2 videos
    use `temporary/`. Set the approved rule on that prefix alone to 172800
@@ -52,6 +56,36 @@ failure injection and authenticated browser testing.
    Roll back wrapper code separately if needed. Preserve D1, R2, job data and
    model storage. Re-check scheduling and lifecycle separately from the Worker
    rollback, and do not restore a bucket-wide delete rule.
+
+## Bounded GCP verification
+
+Use one already-authorized existing VM and the smallest installed, verified
+five-second workflow the VM supports. Before start, an independent operator
+should record the instance ID, zone, machine and accelerator, existing disk and
+IP charges, credit balance and expiry, and a total incremental quote within
+US$5 for at most 30 minutes, including startup, transfer and any new storage.
+Verify the instance has `maxRunDuration` of at most 1800 seconds,
+`instanceTerminationAction=STOP`, and automatic restart disabled. Verify a
+separate operator identity can describe and stop that exact instance without
+the Worker, tunnel or guest. Do not use production bindings or production data.
+
+1. In the isolated Access-protected stage, start the fixed VM and record the
+   provider deadline. Reserve the final five minutes for archive verification
+   and stop. Use two clips only if the known timings fit the same envelope.
+2. Upload disposable inputs. Close the client during receipt handling and
+   leave it closed until the cron reports a verified archive and drained queue.
+   Reopen to confirm the same job, no duplicate, matching private R2 digest,
+   and playable, seekable and downloadable media after provider shutdown.
+3. Verify `TERMINATED` from the independent GCP control plane. If normal stop
+   is uncertain or verification reaches minute 25, independently issue
+   `gcloud compute instances stop "$VM" --project="$PROJECT" --zone="$ZONE"`.
+   Confirm state with `gcloud compute instances describe "$VM" --project="$PROJECT" --zone="$ZONE" --format='value(status)'`.
+   Record terminal state and residual storage or networking charges separately.
+
+Review the local acceptance evidence before spending. Local simulation covers
+browser disconnect, checksum recovery, provider stop retries, and a different
+boot being refused. The isolated run establishes actual model timing, cloud
+identity, persistent storage, and the provider cap.
 
 ## H&M LoRA Factory import
 

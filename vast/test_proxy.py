@@ -171,6 +171,67 @@ class ProxyTests(unittest.TestCase):
             finally:
                 proxy.DB.execute('DELETE FROM jobs WHERE owner=?',(owner,));proxy.DB.commit()
 
+    def test_disconnected_receipt_recovers_inputs_and_never_repeats_an_ambiguous_prompt(self):
+        from io import BytesIO
+        from starlette.datastructures import FormData, UploadFile
+
+        settings = self.settings()
+        job_id, owner = settings['request_id'], settings['owner_id']
+        accepted = b'\x89PNG\r\n\x1a\nfixture'
+
+        class LostReceipt(ComfyFixture):
+            prompts = 0
+
+            async def post(self, url, **kwargs):
+                if url.endswith('/upload/image'):
+                    assert kwargs['files']['image'][1] == accepted
+                    return await super().post(url, **kwargs)
+                self.__class__.prompts += 1
+                raise OSError('Comfy accepted the request, but the reply was lost')
+
+            async def get(self, url, **kwargs):
+                if url.endswith('/queue'):
+                    return Reply({'queue_running': [[1, 'fixture-prompt', {}, {'client_id': job_id}]]})
+                return await super().get(url, **kwargs)
+
+        async def scenario():
+            request = AsyncMock()
+            request.headers = {}
+            request.form.return_value = FormData([
+                ('settings',json.dumps(settings)),
+                ('image',UploadFile(BytesIO(accepted),filename='source.png')),
+            ])
+            with patch.object(proxy, 'start_task'):
+                response = await proxy.generate(request)
+                stream = response.body_iterator
+                self.assertIn('submitting', await anext(stream))
+                await stream.aclose()
+            self.assertEqual(proxy.pending_input(job_id)[0][1], accepted)
+
+            # Simulate the old worker exiting before its first task ran.
+            # Startup recovers the payload from the database with no client.
+            proxy.start_task(proxy.get_job(job_id,owner))
+            await proxy.tasks[job_id]
+            job = proxy.get_job(job_id,owner)
+            self.assertEqual(job['status'],'uncertain')
+            self.assertTrue(job['submission_started'])
+            self.assertEqual(proxy.pending_input(job_id),(None,None))
+
+            # The next run can find the already-issued prompt and archive its output.
+            proxy.start_task(job)
+            await proxy.tasks[job_id]
+            job = proxy.get_job(job_id,owner)
+            self.assertEqual(job['status'],'complete')
+            self.assertEqual(LostReceipt.prompts,1)
+            mp4=(proxy.DATA / job_id / '0.mp4').read_bytes()
+            self.assertEqual(job['media'][0]['bytes'],len(mp4))
+            self.assertEqual(job['media'][0]['sha256'],proxy.hashlib.sha256(mp4).hexdigest())
+
+        with patch.object(proxy.httpx,'AsyncClient',LostReceipt), patch.object(
+            proxy.websockets,'connect',AsyncMock(side_effect=OSError('History fallback'))
+        ):
+            asyncio.run(scenario())
+
     def test_cancel_only_deletes_the_owned_pending_prompt(self):
         owner='cancel-test-owner'
         job_id=str(uuid4())

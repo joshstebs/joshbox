@@ -97,7 +97,7 @@ test('real built Worker and mobile studio with zero GPU/cloud costs', {timeout:1
     assert.equal((await submit(id)).status,202);
     Object.assign(stage.gpu.state,{remoteStatus:'complete',failCopy:true});
     assert.equal((await poll(id)).status,502);
-    assert.equal((await stage.db.prepare('SELECT status FROM jobs WHERE id=?').bind(id).first()).status,'running');
+    assert.equal((await stage.db.prepare('SELECT status FROM jobs WHERE id=?').bind(id).first()).status,'saving');
     stage.gpu.state.failCopy=false;
     assert.equal((await (await poll(id)).json()).status,'complete');
     assert.equal(stage.gpu.state.submissions,before+1);
@@ -151,9 +151,28 @@ test('real built Worker and mobile studio with zero GPU/cloud costs', {timeout:1
     await clear();const id=randomUUID();assert.equal((await submit(id)).status,202);
     Object.assign(stage.gpu.state,{remoteStatus:'complete',mediaLengthOffset:12});
     assert.equal((await poll(id)).status,502);
-    assert.equal((await stage.db.prepare('SELECT status FROM jobs WHERE id=?').bind(id).first()).status,'running');
+    assert.equal((await stage.db.prepare('SELECT status FROM jobs WHERE id=?').bind(id).first()).status,'saving');
     stage.gpu.state.mediaLengthOffset=0;
     assert.equal((await (await poll(id)).json()).status,'complete');
+  });
+
+  await t.test('checksum failure is retryable and a completed private copy survives a lost D1 commit',async()=>{
+    await clear();
+    const id=randomUUID(), key='temporary/access:owner/outputs/'+id+'/0.mp4';
+    assert.equal((await submit(id)).status,202);
+    Object.assign(stage.gpu.state,{remoteStatus:'complete',corruptMedia:true});
+    try { assert.equal((await poll(id)).status,502); }
+    finally { stage.gpu.state.corruptMedia=false; }
+    assert.equal(await stage.bucket.head(key),null);
+    const saved=await (await poll(id)).json();
+    assert.equal(saved.status,'complete');
+    // Recreate the D1 state if the commit after R2 had been interrupted.
+    await stage.db.prepare("UPDATE jobs SET status='archiving',updated_at=? WHERE id=?")
+      .bind(Date.now()-181000,id).run();
+    const before=stage.gpu.state.mediaReads;
+    stage.gpu.state.online=false;
+    assert.equal((await (await poll(id)).json()).status,'complete');
+    assert.equal(stage.gpu.state.mediaReads,before);
   });
 
   await t.test('refusals, Fast-only LoRA, expiry, failed render and closed storage budget',async()=>{
@@ -335,5 +354,74 @@ test('scheduled Worker archives all queued renders without a browser and stops t
     assert.equal(saved.status,206);
     assert.deepEqual(Buffer.from(await saved.arrayBuffer()),stage.gpu.video.subarray(0,32));
   }
+  assert.deepEqual(stage.blockedEgress,[]);
+});
+
+test('browser disconnects before receipt, cron archives, and reconciles a temporary stop failure', {timeout:30000},async t=>{
+  const stage=await createLocalStage({managedGcp:true,backgroundArchive:true,autoCompleteAfterMs:100});
+  t.after(()=>stage.close());
+  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  const page=await browser.newPage();
+  const token=await stage.sign();
+  const id=randomUUID(),sessionId=randomUUID(),now=Date.now(),boot=new Date(now-1000).toISOString();
+  Object.assign(stage.gcp,{status:'RUNNING',startedAt:boot,seconds:1800,loseStopReceipt:true});
+  await stage.db.prepare('INSERT INTO joshbox_gpu_sessions (id,user_id,target,instance_id,requested_at,expires_at,boot_at) VALUES (?,?,?,?,?,?,?)')
+    .bind(sessionId,'access:owner','joshbox-local-test/us-central1-a/local-vm','1',now-1000,now+1800000,boot).run();
+  let accepted;
+  stage.gpu.state.waitForReceipt=new Promise(done=>{accepted=done;});
+  t.after(()=>accepted());
+  await page.context().addCookies([{name:'CF_Authorization',value:token,url:stage.url,httpOnly:true,sameSite:'Lax'}]);
+  await page.goto(stage.url+'/studio.html');
+  await page.evaluate(({id,sessionId,image})=>{
+    const form=new FormData();
+    form.set('settings',JSON.stringify({request_id:id,provider:'gcp',auto_session_id:sessionId,model:'minimax_h3',
+      workflow_id:'default',prompt:'Synthetic test motion plot.',mode:'fast',width:768,height:768,frames:124,
+      fps:24,steps:4,motion_bucket:127,motion_scale:1,seed:42}));
+    form.set('image',new File([Uint8Array.from(image)],'test.png',{type:'image/png'}));
+    void fetch('/api/generate',{method:'POST',body:form});
+  },{id,sessionId,image:Array.from(png)});
+  await expect.poll(()=>stage.gpu.jobs.has(id)).toBe(true);
+  await page.close();
+  accepted();
+  const state=async()=> (await stage.db.prepare('SELECT status FROM jobs WHERE id=?').bind(id).first())?.status;
+  await expect.poll(state).toBe('queued');
+  const sweep=()=>stage.mf.dispatchFetch('http://localhost/cdn-cgi/handler/scheduled');
+  assert.equal((await sweep()).status,200);
+  assert.equal(await state(),'complete');
+  assert.deepEqual(stage.gcp.calls,['stop']);
+  assert.equal(stage.gcp.status,'RUNNING');
+  await sweep();
+  assert.deepEqual(stage.gcp.calls,['stop']);
+
+  await stage.db.prepare('UPDATE joshbox_gpu_sessions SET stop_requested_at=? WHERE id=?')
+    .bind(Date.now()-121000,sessionId).run();
+  stage.gcp.loseStopReceipt=false;
+  stage.gcp.startedAt=new Date(now).toISOString();
+  await sweep();
+  assert.deepEqual(stage.gcp.calls,['stop'],'a replacement boot must be left alone');
+  stage.gcp.startedAt=boot;
+  await sweep();
+  assert.deepEqual(stage.gcp.calls,['stop','stop']);
+  assert.match(stage.gcp.stopIds[0],/^[0-9a-f-]{36}$/);
+  assert.equal(stage.gcp.stopIds[0],stage.gcp.stopIds[1]);
+  assert.equal(stage.gcp.status,'TERMINATED');
+  await sweep();
+  assert.ok((await stage.db.prepare('SELECT closed_at FROM joshbox_gpu_sessions WHERE id=?').bind(sessionId).first()).closed_at);
+  assert.deepEqual(stage.blockedEgress,[]);
+});
+
+test('cron confirms an unused managed boot and stops it without a browser status check', {timeout:30000},async t=>{
+  const stage=await createLocalStage({managedGcp:true,backgroundArchive:true});
+  t.after(()=>stage.close());
+  const now=Date.now(), id=randomUUID(), boot=new Date(now-360_000).toISOString();
+  Object.assign(stage.gcp,{status:'RUNNING',startedAt:boot,seconds:1800});
+  await stage.db.prepare(
+    'INSERT INTO joshbox_gpu_sessions (id,user_id,target,instance_id,requested_at,expires_at,operation) VALUES (?,?,?,?,?,?,?)'
+  ).bind(id,'access:owner','joshbox-local-test/us-central1-a/local-vm','1',now-361000,now+1200000,'local-operation').run();
+  const response=await stage.mf.dispatchFetch('http://localhost/cdn-cgi/handler/scheduled');
+  assert.equal(response.status,200,await response.text());
+  assert.equal((await stage.db.prepare('SELECT boot_at FROM joshbox_gpu_sessions WHERE id=?').bind(id).first()).boot_at,boot);
+  assert.deepEqual(stage.gcp.calls,['stop']);
+  assert.equal(stage.gcp.status,'TERMINATED');
   assert.deepEqual(stage.blockedEgress,[]);
 });

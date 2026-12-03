@@ -2,6 +2,7 @@ import handler from "vinext/server/fetch-handler";
 import { accessIdentity } from "../lib/access-auth.mts";
 import { reconcilePendingVideos } from "../lib/video-reconciliation";
 import { withMeteredMedia } from "../lib/storage";
+import { withWorkerLifetime } from "../lib/worker-lifetime";
 import { AUTH_ONLY_PAGES, stagingApiResponse } from "./cloudflare-staging.mts";
 
 export default {
@@ -27,7 +28,8 @@ export default {
       headers.delete("x-vercel-oidc-token");
       request = new Request(request, { headers });
     }
-    if (metered) return withMeteredMedia(metered, () => handler.fetch(request, env, ctx));
+    if (metered) return withWorkerLifetime(ctx.waitUntil.bind(ctx), () =>
+      withMeteredMedia(metered, () => handler.fetch(request, env, ctx)));
     return handler.fetch(request, env, ctx);
   },
 };

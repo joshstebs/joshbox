@@ -25,7 +25,7 @@ export async function createLocalStage({port=0,autoCompleteAfterMs=0,managedGcp=
     .setIssuer(issuer).setAudience(options.audience??'joshbox-local-stage').setSubject(options.subject??'owner')
     .setIssuedAt().setExpirationTime(options.expires??'1h').sign(privateKey);
   const gpu=mockGpu(gpuToken,{autoCompleteAfterMs}), blockedEgress=[];
-  const gcp={status:'TERMINATED',seconds:5400,startedAt:null,calls:[],reject:false,rejectStop:false};
+  const gcp={status:'TERMINATED',seconds:5400,startedAt:null,calls:[],stopIds:[],reject:false,rejectStop:false,loseStopReceipt:false};
   const gcpPath='/compute/v1/projects/joshbox-local-test/zones/us-central1-a/instances/local-vm';
   let db;
   const generated=JSON.parse(await readFile(resolve(root,'dist/server/wrangler.json'),'utf8'));
@@ -65,17 +65,27 @@ export async function createLocalStage({port=0,autoCompleteAfterMs=0,managedGcp=
         return new MFResponse(await result.arrayBuffer(),{status:result.status,headers:result.headers});
       }
       if(url.origin==='https://oauth2.googleapis.com' && url.pathname==='/token')return MFResponse.json({access_token:'local-compute-token'});
+      if(url.origin==='https://compute.googleapis.com' &&
+          url.pathname===gcpPath.replace(/\/instances\/[^/]+$/,'/operations/local-operation')){
+        return MFResponse.json({name:'local-operation',status:'DONE',targetId:'1'});
+      }
       if(url.origin==='https://compute.googleapis.com' && [gcpPath,gcpPath+'/start',gcpPath+'/stop'].includes(url.pathname)) {
         if(gcp.reject || (gcp.rejectStop && request.method==='POST' && url.pathname.endsWith('/stop')) || request.headers.get('authorization')!=='Bearer local-compute-token')return MFResponse.json({error:'Injected provider refusal'},{status:403});
         if(request.method==='POST') {
           const action=url.pathname.split('/').pop();gcp.calls.push(action);
+          if(action==='stop'){
+            gcp.stopIds.push(url.searchParams.get('requestId'));
+            if(gcp.loseStopReceipt)return MFResponse.json({error:'Injected uncertain stop'},{status:503});
+          }
           gcp.status=action==='start'?'STAGING':'TERMINATED';
           return MFResponse.json({name:'local-operation',status:'DONE',targetId:'1'});
         }
         return MFResponse.json({id:'1',name:'local-vm',status:gcp.status,machineType:'g2-standard-16',
-          scheduling:{instanceTerminationAction:'STOP',maxRunDuration:{seconds:gcp.seconds}},
+          labels:{'joshbox-auto-power':'enabled'},
+          scheduling:{instanceTerminationAction:'STOP',maxRunDuration:{seconds:gcp.seconds},
+            provisioningModel:'SPOT',automaticRestart:false},
           lastStartTimestamp:gcp.startedAt,
-          resourceStatus:{terminationTimestamp:new Date(Date.now()+5400000).toISOString()}});
+          resourceStatus:{terminationTimestamp:new Date((managedGcp&&gcp.startedAt?Date.parse(gcp.startedAt):Date.now())+gcp.seconds*1000).toISOString()}});
       }
       // Exercise the real fixed-target provider handler with an in-memory VM.
       if(url.origin==='https://cloud.vast.ai' && url.pathname==='/api/v0/instances/99999999/') {

@@ -14,6 +14,7 @@ export async function writeMeteredMedia(
   body: ArrayBuffer | ReadableStream<Uint8Array>,
   contentType: string,
   bytes: number,
+  sha256?: string,
 ): Promise<void> {
   if (!KEY.test(key) || key.includes('..')) throw new Error('Invalid media storage key.');
   if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > MAX_OBJECT_BYTES ||
@@ -21,7 +22,7 @@ export async function writeMeteredMedia(
     throw new RangeError('Private media exceeds the permitted output size.');
   }
   await reserveMediaOperation(bindings.budget, {kind: 'put', bytes, key});
-  const options = {httpMetadata: {contentType}, storageClass: 'Standard' as const};
+  const options = {httpMetadata: {contentType}, storageClass: 'Standard' as const, sha256};
   if (body instanceof ArrayBuffer) {
     await bindings.bucket.put(key, body, options);
     return;
@@ -36,6 +37,15 @@ export async function writeMeteredMedia(
   } finally {
     abort.abort();
   }
+}
+
+export async function matchesMeteredMedia(bindings: MediaBindings, key: string, bytes: number, sha256: string) {
+  if (!KEY.test(key) || key.includes('..')) return false;
+  await reserveMediaOperation(bindings.budget, {kind:'read', count:1});
+  const saved=await bindings.bucket.head(key);
+  const checksum=saved?.checksums?.sha256;
+  return saved?.size===bytes && !!checksum && Array.from(new Uint8Array(checksum),
+    value=>value.toString(16).padStart(2,'0')).join('')===sha256;
 }
 
 function byteRange(header: string, size: number) {

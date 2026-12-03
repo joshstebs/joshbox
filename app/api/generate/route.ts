@@ -11,6 +11,7 @@ import {claimGpuSession} from '@/lib/gpu-session';
 import {decidePriorJob,type PriorJobDecision} from '@/lib/job-state.mts';
 import {queryDataService} from '@/lib/data-client.mts';
 import {reserveVideoSql} from '@/lib/video-queue.mts';
+import {finishAfterDisconnect} from '@/lib/worker-lifetime';
 // Vercel buffers the whole multipart body inside the function, and the platform
 // rejects bodies above ~4.5 MB before our handler runs. Keep the cap below that
 // so the user gets a real message instead of a platform error page.
@@ -33,6 +34,10 @@ export async function POST(request:Request){try{
   if(ending!==null&&(!(ending instanceof File)||ending.size<12||image.size+ending.size>MAX_UPLOAD_BYTES)){
     throw new ApiError('Starting and ending images must total 4 MB or less.',413);
   }
+  return await finishAfterDisconnect(submitVideo(request,userId,input,image,ending));
+}catch(e){return fail(e instanceof MediaBudgetUnavailable?new ApiError(e.message,503):e);}}
+
+async function submitVideo(request:Request,userId:string,input:z.infer<typeof schema>,image:File,ending:FormDataEntryValue|null){
   const remoteId=videoJobRemoteId(input.provider,input.request_id);const db=getDb(),scope=and(eq(jobs.id,input.request_id),eq(jobs.userId,userId));
   if(input.extend_job_id){const parent=await db.select().from(jobs).where(and(eq(jobs.id,input.extend_job_id),eq(jobs.userId,userId))).get();if(parent?.status!=='complete'||JSON.parse(parent.media)[input.extend_index??0]?.kind!=='video')throw new ApiError('Choose a saved video from your own gallery.',404);}
   const prior=await db.select().from(jobs).where(scope).get();
@@ -40,7 +45,7 @@ export async function POST(request:Request){try{
   // Switching GPU providers changes only remoteId; it must not read as another job.
   const decision=decidePriorJob(prior,remoteId);
   const priorProvider=remoteProvider(prior?.remoteId??null);
-  const diagnostics:ConflictDetails={decision,provider:input.provider,hasExtend:!!input.extend_job_id,hasImage:form.has('image'),priorStatus:prior?.status??null,priorProvider};
+  const diagnostics:ConflictDetails={decision,provider:input.provider,hasExtend:!!input.extend_job_id,hasImage:true,priorStatus:prior?.status??null,priorProvider};
   if(decision==='complete'&&prior)return Response.json({id:prior.id,status:'complete',message:'Already saved in your gallery.'},{headers:{'Cache-Control':'no-store'}});
   // A wedged submission must not block the account forever: expire it and ask
   // for a fresh request ID instead of resuming something the GPU forgot.
@@ -101,4 +106,4 @@ export async function POST(request:Request){try{
     await db.update(jobs).set({status:rejected?'failed':'uncertain',message,updatedAt:Date.now()}).where(submitting);
     throw e;
   }
-}catch(e){return fail(e instanceof MediaBudgetUnavailable?new ApiError(e.message,503):e);}}
+}

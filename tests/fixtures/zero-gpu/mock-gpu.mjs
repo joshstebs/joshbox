@@ -1,9 +1,11 @@
 /** Test-only implementation of vast/app.py's authenticated HTTP contract.
  * This module is never imported by the application or a deployed Worker. */
+import {createHash} from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 export function mockGpu(token, {autoCompleteAfterMs=0}={}) {
   const video = readFileSync(new URL('./sample.mp4', import.meta.url));
+  const sha256=createHash('sha256').update(video).digest('hex');
   const jobs = new Map();
   const state = { online: true, submissions: 0, mediaReads: 0, failCopy: false, reject: 0,
     lostReceipt: false, malformedReceipt: false, mediaLengthOffset: 0, remoteStatus: 'running', power: 'running', powerCalls: [] };
@@ -26,6 +28,7 @@ export function mockGpu(token, {autoCompleteAfterMs=0}={}) {
       const existing = jobs.get(input.request_id);
       if (existing && existing.owner !== input.owner_id) return Response.json({detail:'Not found'}, {status:404});
       if (!existing) { state.submissions++; jobs.set(input.request_id, {owner:input.owner_id, input, imageBytes:image.size,acceptedAt:Date.now()}); }
+      if (state.waitForReceipt) await state.waitForReceipt;
       if (state.lostReceipt) return Response.json({detail:'Receipt lost after acceptance'}, {status:500});
       if (state.malformedReceipt) return Response.json({status:'accepted'});
       return new Response('event: status\ndata: {"status":"queued"}\n\n', {headers:{'Content-Type':'text/event-stream'}});
@@ -44,10 +47,10 @@ export function mockGpu(token, {autoCompleteAfterMs=0}={}) {
     const status=job.cancelled?'failed':state.remoteStatus==='running' && autoCompleteAfterMs>0 && Date.now()-job.acceptedAt>=autoCompleteAfterMs?'complete':state.remoteStatus;
     if (match[1] === 'jobs') return Response.json({status, step:1,total:4,
       message:state.remoteStatus==='failed'?'Injected render failure':undefined,
-      media:status==='complete'?[{kind:'video',filename:'staging-sample.mp4',index:0}]:[]});
+      media:status==='complete'?[{kind:'video',filename:'staging-sample.mp4',index:0,bytes:video.length,sha256}]:[]});
     state.mediaReads++;
     if (state.failCopy) return Response.json({detail:'Injected copy outage'}, {status:500});
-    return new Response(video, {headers:{'Content-Type':'video/mp4','Content-Length':String(video.length+state.mediaLengthOffset)}});
+    return new Response(state.corruptMedia?Buffer.alloc(video.length):video, {headers:{'Content-Type':'video/mp4','Content-Length':String(video.length+state.mediaLengthOffset)}});
   }
   return {state,jobs,video,fetch};
 }

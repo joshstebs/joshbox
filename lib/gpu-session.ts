@@ -70,8 +70,9 @@ export async function startGpuSession(user: string, request: Request, id: string
   const lock = await execute(
     'INSERT INTO joshbox_gpu_sessions (id,user_id,target,instance_id,requested_at,expires_at) ' +
     'SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE user_id=? AND ' + activeJobs + ') ' +
+    'AND NOT EXISTS (SELECT 1 FROM joshbox_gpu_sessions WHERE target=? AND closed_at IS NULL) ' +
     'ON CONFLICT DO NOTHING RETURNING id',
-    [id,user,context.target,instance.id,now,now + (guard.minutes + 10) * 60_000,user],
+    [id,user,context.target,instance.id,now,now + (guard.minutes + 10) * 60_000,user,context.target],
   );
   if (!lock.length) throw error('This start is already recorded, or an active session or generation exists.');
   try {
@@ -152,7 +153,8 @@ export async function claimGpuSession(user: string, provider: VideoProvider, ses
   const current = await readSessionVm(session, request);
   const guard = limits();
   const deadline = current && guard ? gcpRuntimeGuard(current.instance, guard.minutes).deadline : null;
-  if (!current || current.instance.lastStartTimestamp !== session.bootAt || !deadline || Date.parse(deadline)-Date.now()<60_000) {
+  if (!current || current.instance.status!=='RUNNING' || current.instance.lastStartTimestamp !== session.bootAt ||
+      !deadline || Date.parse(deadline)-Date.now()<60_000) {
     throw error('The managed GPU is stopping or its shutdown deadline is too close. Refresh the instance.');
   }
   const claim = await execute(
@@ -162,23 +164,47 @@ export async function claimGpuSession(user: string, provider: VideoProvider, ses
   if (!claim.length) throw error('The managed session is stopping or has ended.');
 }
 
-async function stopOwnedSession(session: Session, request: Request) {
+const stopRetryMs = 120_000;
+const unusedBootMs = 5 * 60_000;
+const automaticStopClaim = `
+  UPDATE joshbox_gpu_sessions SET stop_requested_at=?
+  WHERE id=? AND stop_requested_at IS ? AND closed_at IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM jobs
+      WHERE user_id=joshbox_gpu_sessions.user_id
+        AND (remote_id IS NULL OR substr(remote_id, 1, 11) != 'proxy:vast:')
+        AND (${activeJobs} OR (status='failed' AND created_at>=joshbox_gpu_sessions.requested_at))
+    )
+  RETURNING id
+`;
+
+async function stopRequestId(sessionId: string) {
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('joshbox-stop:'+sessionId));
+  const hex=Array.from(new Uint8Array(digest).slice(0,16),byte=>byte.toString(16).padStart(2,'0')).join('');
+  return hex.slice(0,8)+'-'+hex.slice(8,12)+'-4'+hex.slice(13,16)+'-8'+hex.slice(17,20)+'-'+hex.slice(20);
+}
+
+async function stopOwnedSession(session: Session, request: Request, automatic=false) {
   const current = await readSessionVm(session, request);
   if (!current || !session.bootAt || current.instance.lastStartTimestamp !== session.bootAt ||
     current.instance.status !== 'RUNNING') throw error('JoshBox could not confirm the same managed VM boot. Check Google Cloud.');
   const now = Date.now();
-  const claim = await execute(CLAIM_GPU_STOP_SQL, [now,session.id,now - STOP_GUARD_MS]);
+  if (automatic && session.stopping && now-session.stopping<stopRetryMs) return false;
+  const claim = automatic
+    ? await execute(automaticStopClaim,[now,session.id,session.stopping])
+    : await execute(CLAIM_GPU_STOP_SQL,[now,session.id,now - STOP_GUARD_MS]);
   if (!claim.length) throw error('A stop is already pending or a generation is still active. Refresh the instance.');
   try {
-    await gcpRequest('stop', request);
+    await gcpRequest('stop', request, await stopRequestId(session.id));
   } catch (failure) {
     // A definite permission/quota rejection never started a stop operation.
     // Keep the claim for timeouts and other ambiguous outcomes.
-    if(failure instanceof ApiError && [401,403,429].includes(failure.upstreamStatus??0)){
+    if(!session.stopping && failure instanceof ApiError && [401,403,429].includes(failure.upstreamStatus??0)){
       await execute('UPDATE joshbox_gpu_sessions SET stop_requested_at=NULL WHERE id=? AND stop_requested_at=? RETURNING id',[session.id,now]);
     }
     throw failure;
   }
+  return true;
 }
 
 export async function stopManagedGpuSession(user: string, request: Request) {
@@ -193,8 +219,42 @@ export async function stopSavedGpuSession(user: string, createdAt: number, reque
   if (!autoPowerEnabled()) return false;
   const session = await owned(user);
   if (!session?.jobId || session.stopping || createdAt < session.requestedAt) return false;
-  const [blocking] = await execute('SELECT id FROM jobs WHERE user_id=? AND ' + activeJobs + " AND (remote_id IS NULL OR substr(remote_id, 1, 11) != 'proxy:vast:') LIMIT 1" , [user]);
-  if (blocking) return false;
-  await stopOwnedSession(session, request);
-  return true;
+  return stopOwnedSession(session, request, true);
+}
+
+// An archive commit and a power API call cannot be atomic. Sweep the saved
+// session independently, even when there are no remaining videos to poll.
+export async function reconcileManagedGpuSessions(request: Request) {
+  if (!autoPowerEnabled()) return;
+  const candidates=await execute(`
+    SELECT s.user_id FROM joshbox_gpu_sessions s
+    WHERE s.closed_at IS NULL AND (s.boot_at IS NOT NULL OR s.operation IS NOT NULL)
+      AND (s.stop_requested_at IS NOT NULL OR (s.job_id IS NULL AND s.requested_at<=?) OR EXISTS (
+        SELECT 1 FROM jobs WHERE id=s.job_id AND user_id=s.user_id AND status='complete'
+      ))
+    ORDER BY s.requested_at LIMIT 3
+  `,[Date.now()-unusedBootMs]);
+  for (const [user] of candidates as [string][]) {
+    try {
+      let session=await owned(user);
+      if(!session)continue;
+      if(!session.bootAt){
+        // Verify the start receipt before acting on a boot the browser never saw.
+        const status=await gpuSessionStatus(user,request);
+        if(!status?.ready)continue;
+        session=await owned(user);
+        if(!session?.bootAt)continue;
+      }
+      const current=await readSessionVm(session,request);
+      if(!current || current.instance.lastStartTimestamp!==session.bootAt)continue;
+      if(current.instance.status==='TERMINATED'){
+        await end(session);
+      } else if(current.instance.status==='RUNNING' && Date.now()<session.expiresAt &&
+        (session.jobId || Date.now()-Date.parse(session.bootAt)>=unusedBootMs)){
+        await stopOwnedSession(session,request,true);
+      }
+    } catch {
+      console.warn('[joshbox] Managed GPU shutdown could not be confirmed. The provider deadline remains required.');
+    }
+  }
 }

@@ -1,7 +1,7 @@
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {assertMediaWriteCapacity, MediaBudgetUnavailable} from './media-budget.mts';
 import * as legacy from './storage-vercel';
-import {readMeteredMedia, writeMeteredMedia, type MediaBindings} from './storage-r2.mts';
+import {matchesMeteredMedia, readMeteredMedia, writeMeteredMedia, type MediaBindings} from './storage-r2.mts';
 
 const media = new AsyncLocalStorage<MediaBindings>();
 
@@ -30,11 +30,12 @@ export async function storePrivate(
   contentType: string,
   expectedBytes?: number,
   verifyLegacySize = false,
+  sha256?: string,
 ) {
   const metered = mediaBindings();
   if (metered) {
     const size = expectedBytes ?? (body instanceof ArrayBuffer ? body.byteLength : NaN);
-    await writeMeteredMedia(metered, key, body, contentType, size);
+    await writeMeteredMedia(metered, key, body, contentType, size, sha256);
     return;
   }
 
@@ -45,6 +46,11 @@ export async function storePrivate(
     await legacy.discardPrivate(result.url);
     throw new Error('The archived media was incomplete.');
   }
+}
+
+export async function matchesPrivateMedia(key: string, bytes: number, sha256: string) {
+  const metered=mediaBindings();
+  return metered ? matchesMeteredMedia(metered,key,bytes,sha256) : false;
 }
 
 export function readPrivate(key: string, range: string | null) {
