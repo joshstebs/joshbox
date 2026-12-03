@@ -13,7 +13,7 @@ const defaultShapes = ['g2-standard-12', 'g2-standard-16'];
 const singleL4 = /^g2-standard-(4|8|12|16|32)$/;
 const tail = (value: unknown) => typeof value === 'string' ? value.split('/').pop() ?? '' : '';
 const regionOf = (zone: string) => zone.slice(0, -2);
-const timeout = () => ({cache: 'no-store' as const, redirect: 'error' as const, signal: AbortSignal.timeout(6500)});
+const timeout = () => ({cache: 'no-store' as const, redirect: 'manual' as const, signal: AbortSignal.timeout(6500)});
 
 async function providerJson<T>(url: string, init: RequestInit): Promise<T> {
   const response = await fetch(url, {...init, ...timeout()});

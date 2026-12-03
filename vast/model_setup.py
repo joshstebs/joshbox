@@ -1,5 +1,6 @@
 """Pinned local video model installation. No GPU rental or provider API calls."""
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -162,7 +163,10 @@ def install_nodes(comfy, names, python):
 
 def sync_models(comfy, model_root, names):
     assets = {a['path']: a for name in names for a in CATALOG[name]['assets']}
-    with httpx.Client(follow_redirects=True, timeout=120, trust_env=False) as client:
+    model_root.mkdir(parents=True, exist_ok=True)
+    fd = os.open(model_root / '.joshbox-download.lock', os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
+    with os.fdopen(fd, 'rb') as lock, httpx.Client(follow_redirects=True, timeout=120, trust_env=False) as client:
+        fcntl.flock(lock, fcntl.LOCK_EX)
         for asset in assets.values():
             linked = comfy / 'models' / asset['path']
             # Reuse an existing valid ComfyUI file even if a separate volume is configured.
@@ -177,19 +181,58 @@ def sync_models(comfy, model_root, names):
                 linked.symlink_to(target.resolve())
 
 
+def inventory(comfy, model_root, names, hashes=False):
+    checked = {}
+    for name in names:
+        definition = CATALOG[name]
+        assets = []
+        for optional, entries in ((False, definition['assets']), (True, definition.get('optional_assets', []))):
+            for asset in entries:
+                linked = comfy / 'models' / asset['path']
+                stored = model_root / asset['path']
+                path = linked if linked.is_file() else stored
+                if not path.is_file():
+                    state = 'missing'
+                elif path.stat().st_size != asset['size']:
+                    state = 'size-mismatch'
+                elif hashes:
+                    key = (path.resolve(), asset['sha256'])
+                    if key not in checked:
+                        checked[key] = digest(path) == asset['sha256']
+                    state = 'hash-verified' if checked[key] else 'hash-mismatch'
+                else:
+                    state = 'size-only'
+                assets.append({'path':asset['path'], 'location':str(path.resolve()) if path.is_file() else None,
+                               'expectedBytes':asset['size'], 'expectedSha256':asset['sha256'],
+                               'state':state, 'optional':optional, 'linkedIntoComfy':linked.is_file()})
+        yield {'model':name, 'modeGraphs':definition['workflows'], 'assets':assets,
+               'nodePins':definition.get('custom_nodes', [])}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--models', default=os.environ.get('JOSHBOX_MODELS', ''))
-    parser.add_argument('--env-file', required=True)
+    parser.add_argument('--env-file')
     parser.add_argument('--sync', action='store_true')
+    parser.add_argument('--inventory', action='store_true', help='Read-only report for the mounted volume')
+    parser.add_argument('--verify-hashes', action='store_true', help='Read and hash complete local files')
     args = parser.parse_args()
     comfy = Path(os.environ.get('COMFY_DIR', '/opt/ComfyUI'))
+    model_root = Path(os.environ.get('JOSHBOX_MODEL_ROOT', str(comfy / 'models')))
+    if args.inventory:
+        if args.sync:
+            parser.error('--inventory and --sync cannot be combined')
+        names = selected_models(args.models) if args.models else list(CATALOG)
+        free = shutil.disk_usage(model_root).free if model_root.is_dir() else None
+        print(json.dumps({'freeBytes':free, 'models':list(inventory(comfy, model_root, names, args.verify_hashes))}, indent=2))
+        return
+    if not args.env_file:
+        parser.error('--env-file is required to configure workflows')
     names = selected_installed_models(args.models, comfy)
     if not names:
         raise ValueError('No complete bundled model packs were found locally. Set JOSHBOX_MODELS to install selected packs.')
     install_workflows(args.env_file, names)
     if args.sync:
-        model_root = Path(os.environ.get('JOSHBOX_MODEL_ROOT', str(comfy / 'models')))
         install_nodes(comfy, names, os.environ.get('COMFY_PYTHON', 'python3'))
         sync_models(comfy, model_root, names)
     print('Configured:', ', '.join(CATALOG[name]['name'] for name in names))

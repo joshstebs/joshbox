@@ -2,6 +2,7 @@ import {endpoint} from './engine.mts';
 import {bindings,ApiError,accessHeaders} from './server';
 import {videoProviders,parseVideoProviderValue,type VideoProvider} from './video-provider.mts';
 import {ARCHIVE_BUDGET_MS} from './job-state.mts';
+import type {ManagedProvider} from './instance-controls.mts';
 export {videoProviders,videoJobRemoteId,videoJobProvider,remoteProvider} from './video-provider.mts';
 export type {VideoProvider};
 
@@ -27,6 +28,11 @@ export function configuredVideoProviders():Record<VideoProvider,boolean>{
     const config=providerConfig(provider);
     return [provider,!!(config.url&&config.token)];
   })) as Record<VideoProvider,boolean>;
+}
+
+export function expectedWrapperIdentity(provider:ManagedProvider){
+  const value=provider==='gcp'?process.env.JOSHBOX_GCP_WRAPPER_ID:process.env.JOSHBOX_VAST_WRAPPER_ID;
+  return value&&/^[a-z0-9_-]{1,64}$/.test(value)?value:null;
 }
 
 // The wrapper explains refusals in {"detail": "..."} (frame grid, fixed steps,

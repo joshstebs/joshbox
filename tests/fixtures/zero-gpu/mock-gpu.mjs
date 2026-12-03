@@ -16,8 +16,10 @@ export function mockGpu(token, {autoCompleteAfterMs=0}={}) {
     const url = new URL(request.url);
     if (url.pathname === '/api/capabilities') state.capabilityReads++;
     if (!state.online || state.power !== 'running') return Response.json({detail:'Mock GPU offline'}, {status:503});
-    if (url.pathname === '/api/capabilities') return Response.json({connected:true, staging:true,queueCancellation:true,
-      profiles:{minimax_h3:{fast:{ready:true,h3:true},quality:{ready:false}}}, workflows:[workflow], loras:[]});
+    const deployment=url.hostname.startsWith('gcp.')?'mock-gcp':url.hostname.startsWith('vast.')?'mock-vast':'mock-default';
+    if (url.pathname === '/healthz') return Response.json({deployment});
+    if (url.pathname === '/api/capabilities') return Response.json({connected:true, staging:true,queueCancellation:true,vramGiB:24,
+      deployment,profiles:{minimax_h3:{fast:{ready:true,h3:true},quality:{ready:false}}}, workflows:[workflow], loras:[]});
     if (url.pathname === '/api/generate' && request.method === 'POST') {
       if (state.reject) return Response.json({detail:'Injected upstream refusal'}, {status:state.reject});
       const form = await request.formData();

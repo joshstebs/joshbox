@@ -17,7 +17,7 @@ failure injection and authenticated browser testing.
    account resource. Repeat in isolated hosted staging before release.
 3. Verify the target jobs database and that `drizzle/0002_bounded_video_queue.sql`
    has removed the legacy single-job index. Managed start and stop require
-   `storage/gpu-sessions.sql` in that same jobs database, a fixed VM identity,
+   `storage/gpu-sessions.sql` and the one-time `storage/gpu-finance.sql` in that same jobs database, a fixed VM identity,
    tested provider permissions and the independent Compute Engine STOP deadline.
    Preserve the owner ID, D1 and R2 bindings and existing secret values.
 4. Verify both wrapper ingress rules and loopback listeners over an approved
@@ -71,7 +71,8 @@ the Worker, tunnel or guest. Do not use production bindings or production data.
 
 1. In the isolated Access-protected stage, start the fixed VM and record the
    provider deadline. Reserve the final five minutes for archive verification
-   and stop. Use two clips only if the known timings fit the same envelope.
+   and stop. Use the single short clip unless prior measured timings leave
+   enough time for a second. Exercise the full queue in disposable local staging.
 2. Upload disposable inputs. Close the client during receipt handling and
    leave it closed until the cron reports a verified archive and drained queue.
    Reopen to confirm the same job, no duplicate, matching private R2 digest,

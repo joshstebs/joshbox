@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import httpx
-from model_setup import CATALOG, ROOT, download, install_workflows, matches, selected_models, selected_installed_models
+from model_setup import CATALOG, ROOT, download, install_workflows, inventory, matches, selected_models, selected_installed_models
 from workflow_readiness import fixed_controls, missing_requirements
 from test_proxy import proxy, fixture_object_info
 
@@ -39,6 +39,23 @@ class ModelSetupTests(unittest.TestCase):
                 path.write_bytes(b'abc')
                 self.assertEqual(selected_installed_models('', comfy), ['fixture'])
                 self.assertEqual(selected_installed_models('fixture', comfy), ['fixture'])
+
+    def test_inventory_proves_hashes_without_modifying_the_model_volume(self):
+        content = b'same-size-good-weights'
+        asset = self.asset(content)
+        with tempfile.TemporaryDirectory() as folder, patch('model_setup.CATALOG',{'fixture':{'assets':[asset],'workflows':{}}}):
+            base = Path(folder)
+            comfy, store = base/'comfy', base/'persistent'
+            weights = store/asset['path']
+            weights.parent.mkdir(parents=True)
+            weights.write_bytes(content)
+            report = list(inventory(comfy,store,['fixture'],hashes=True))[0]['assets'][0]
+            self.assertEqual(report['state'],'hash-verified')
+            self.assertFalse(report['linkedIntoComfy'])
+            self.assertEqual(list(weights.parent.iterdir()),[weights])
+            weights.write_bytes(b'x'*len(content))
+            report = list(inventory(comfy,store,['fixture'],hashes=True))[0]['assets'][0]
+            self.assertEqual(report['state'],'hash-mismatch')
     def test_complete_download_rerun_never_uses_network_and_rechecks_corruption(self):
         content = b'complete-model-fixture'
         asset = self.asset(content)

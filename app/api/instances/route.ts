@@ -5,7 +5,7 @@ import {owner,fail,json,ApiError} from '@/lib/server';
 import {managedProvider,instanceAction} from '@/lib/instance-controls.mts';
 import {isBlockingJobStatus,blocksProvider} from '@/lib/job-state.mts';
 import {gpuStatus,gpuChange} from '@/lib/cloud-gpu';
-import {autoPowerEnabled,autoPowerLimits,gpuSessionStatus,startGpuSession,stopManagedGpuSession} from '@/lib/gpu-session';
+import {autoPowerEnabled,gpuStartPolicy,gpuSessionStatus,startGpuSession,stopManagedGpuSession} from '@/lib/gpu-session';
 import {decimal} from '@/lib/gpu-quotes.mts';
 import {z} from 'zod';
 
@@ -24,32 +24,20 @@ export async function GET(request:Request){
   try{
     const user=await owner();
     const provider=managedProvider(new URL(request.url).searchParams.get('provider'));
-    let status=await gpuStatus(provider,request);
+    const status=await gpuStatus(provider,request);
     if(provider==='gcp' && autoPowerEnabled()){
       const session=await gpuSessionStatus(user,request);
-      const autoPower=autoPowerLimits();
+      const autoPower=gpuStartPolicy();
       return Response.json({...status,autoPower: autoPower??{disabled:true},session,
         canStart:!!autoPower&&status.canStart&&!session?.ready&&(!session||session.state==='ended'),
+        ...(autoPower?{}:{startBlockedReason:'Verified funding and a current start authorization are required.'}),
         canStop:status.canStop&&(!session||((session.ready||('canStop' in session && session.canStop)) &&
           (await blockingJobs(user,provider)).length===0))},
       {headers:{'Cache-Control':'private, no-store'}});
     }
-    // Server-side maximum runtime: a started instance is stopped once its
-    // window expires, unless a render that could still finish is in flight.
-    if(provider==='gcp'&&status.status==='RUNNING'&&status.autoStopAt&&Date.now()>Date.parse(status.autoStopAt)){
-      if((await blockingJobs(user,provider)).length===0){
-        try{
-          await gpuChange(provider,'stop',request);
-          status=await gpuStatus(provider,request);
-          return Response.json({...status,autoStopped:true,message:status.status==='TERMINATED'?'Maximum runtime reached. The instance stopped.':'Maximum runtime reached. A stop was requested.'},{headers:{'Cache-Control':'private, no-store'}});
-        }catch{
-          // Compute Engine's own cap may have stopped the VM between the two
-          // reads. Report its real state instead of an error the Studio cannot act on.
-          status=await gpuStatus(provider,request);
-        }
-      }
-    }
-    return Response.json(status,{headers:{'Cache-Control':'private, no-store'}});
+    const startBlockedReason=provider==='vast'?'Vast.ai start requires an independent provider cutoff and owner authorization.':
+      'Enable a verified, funded Google Cloud managed session before starting.';
+    return Response.json({...status,canStart:false,startBlockedReason},{headers:{'Cache-Control':'private, no-store'}});
   }catch(error){return fail(error);}
 }
 
@@ -59,7 +47,8 @@ export async function POST(request:Request){
     const body=await json(request) as Record<string,unknown>;
     const provider=managedProvider(body.provider),action=instanceAction(body.action);
     if(body.confirm!==provider+':'+action)throw new ApiError('Confirm the selected provider and action before continuing.',400);
-    if(provider==='gcp'&&action==='start'&&autoPowerEnabled()){
+    if(action==='start'){
+      if(provider!=='gcp'||!autoPowerEnabled())throw new ApiError('Start is unavailable without verified funding and an independent runtime limit.',409);
       const id=z.string().uuid().parse(body.sessionId);
       const acceptedHourly=decimal(body.acceptedHourly);
       if(!acceptedHourly || acceptedHourly>1)throw new ApiError('Confirm the displayed hourly ceiling before starting.',400);

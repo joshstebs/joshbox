@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 from fastapi import HTTPException
 
 ID = re.compile(r'^[a-z0-9][a-z0-9_-]{0,63}$')
-SAFE_FILENAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*[.](?:safetensors|pt|ckpt)$", re.I)
+SAFE_FILENAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*[.]safetensors$", re.I)
 ALLOWED_MODELS = {'minimax_h3','wan22_14b','wan22_5b','ltx13b','hunyuan15'}
 ALLOWED_MODES = {'fast','quality'}
 LORA_NODES = {'LoraLoader','LoraLoaderModelOnly','LoraLoaderModelOnlyAdvanced'}
@@ -91,13 +91,15 @@ def _mode_scoped(catalog, model, mode):
 def assert_workflow_mode(catalog, graph, model, mode):
     """Reject a graph that bakes in a LoRA scoped to a different mode."""
     baked = {node['inputs']['lora_name'] for node in graph.values()
-             if node.get('class_type') in LORA_NODES and isinstance(node.get('inputs', {}).get('lora_name'), str)}
+             if node.get('class_type') in LORA_NODES and isinstance(node.get('inputs', {}).get('lora_name'), str)} - {'$lora_name'}
+    if any(not SAFE_FILENAME.fullmatch(filename) for filename in baked):
+        raise HTTPException(422, 'LoRA loaders require local safetensors files.')
     if mode != 'fast' and any(fast_only_filename(filename) for filename in baked):
         raise HTTPException(422, 'This acceleration LoRA is approved for Fast mode only.')
-    for entry in catalog['loras']:
-        if entry['filename'] in baked and mode not in _modes(entry):
-            allowed = ', '.join(sorted(_modes(entry)))
-            raise HTTPException(422, f"{entry['name']} is approved for {allowed} mode only.")
+    for filename in baked:
+        registered = [entry for entry in catalog['loras'] if entry['filename'] == filename]
+        if registered and not any(entry['model'] == model and mode in _modes(entry) for entry in registered):
+            raise HTTPException(422, 'A built-in LoRA is not approved for the selected model and mode.')
 
 
 def lora_choices(object_info):

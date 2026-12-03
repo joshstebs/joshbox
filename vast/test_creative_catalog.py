@@ -82,6 +82,12 @@ class CatalogTests(unittest.TestCase):
             assert_workflow_mode(FAST_ONLY, baked, 'minimax_h3', 'quality')
         assert_workflow_mode(FAST_ONLY, baked, 'minimax_h3', 'fast')
 
+    def test_baked_pickle_and_cross_family_loras_are_refused(self):
+        for filename in ('unknown.ckpt','h3-pov.safetensors'):
+            baked = {**GRAPH, '2': {'class_type':'LoraLoaderModelOnly', 'inputs':{'lora_name':filename}}}
+            with self.assertRaises(HTTPException):
+                assert_workflow_mode(CATALOG,baked,'wan22_14b','quality')
+
     def test_catalog_rejects_unknown_mode_scope(self):
         bad = {'workflows': [], 'loras': [{'id': 'x', 'name': 'X', 'model': 'minimax_h3',
                                            'filename': 'x.safetensors', 'modes': ['turbo']}]}
