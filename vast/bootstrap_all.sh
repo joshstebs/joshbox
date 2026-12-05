@@ -4,8 +4,14 @@ set -Eeuo pipefail
 umask 077
 
 ROOT="${JOSHBOX_ROOT:-/workspace/joshbox}"
+if [[ -z "${COMFY_DIR:-}" ]]; then
+  for dir in /opt/workspace-internal/ComfyUI /workspace/ComfyUI /opt/ComfyUI; do
+    if [[ -f "$dir/main.py" ]]; then COMFY_DIR="$dir"; break; fi
+  done
+fi
 COMFY_DIR="${COMFY_DIR:-/opt/ComfyUI}"
 APP_DIR="${APP_DIR:-$ROOT/vast}"
+requested_models="${JOSHBOX_MODELS:-}"
 ENV_FILE="${JOSHBOX_ENV_FILE:-/workspace/joshbox.env}"
 APP_PYTHON="${APP_PYTHON:-$ROOT/.venv/bin/python}"
 COMFY_PYTHON="${COMFY_PYTHON:-}"
@@ -13,7 +19,7 @@ JOSHBOX_MODELS="${JOSHBOX_MODELS:-}"
 PUBLIC_URL="${VIDEO_PROXY_URL:-${PUBLIC_URL:-}}"
 VIDEO_PROXY_TOKEN="${VIDEO_PROXY_TOKEN-}"
 LOG_DIR="${LOG_DIR:-/workspace/logs}"
-CLOUDFLARED_BIN="${CLOUDFLARED_BIN:-cloudflared}"
+CLOUDFLARED_BIN="${CLOUDFLARED_BIN:-$(command -v cloudflared || echo /opt/instance-tools/bin/cloudflared)}"
 CLOUDFLARED_TUNNEL_TOKEN="${CLOUDFLARED_TUNNEL_TOKEN:-${TUNNEL_TOKEN:-}}"
 
 note(){ printf '[joshbox-bootstrap] %s\n' "$*"; }
@@ -35,9 +41,10 @@ else
   mkdir -p "$(dirname "$ENV_FILE")"
   token="$(openssl rand -hex 32)"
   cat > "$ENV_FILE" <<EOF
-VIDEO_PROXY_TOKEN=$token
+VIDEO_PROXY_TOKEN=$(printf %q "${VIDEO_PROXY_TOKEN:-$token}")
 VIDEO_PROXY_URL=${VIDEO_PROXY_URL:-}
 COMFY_DIR=$COMFY_DIR
+JOSHBOX_BIND_HOST=127.0.0.1
 APP_DIR=$APP_DIR
 COMFY_PYTHON=
 APP_PYTHON=$APP_PYTHON
@@ -56,7 +63,8 @@ ENV_COMFY_DIR="${COMFY_DIR:-}"
 ENV_APP_DIR="${APP_DIR:-}"
 ENV_APP_PYTHON="${APP_PYTHON:-}"
 ENV_COMFY_PYTHON="${COMFY_PYTHON:-}"
-ENV_JOSHBOX_MODELS="${JOSHBOX_MODELS:-}"
+JOSHBOX_MODELS="${requested_models:-${JOSHBOX_MODELS:-}}"
+ENV_JOSHBOX_MODELS="$JOSHBOX_MODELS"
 COMFY_DIR="${COMFY_DIR:-/opt/ComfyUI}"
 APP_DIR="${APP_DIR:-$ROOT/vast}"
 APP_PYTHON="${APP_PYTHON:-$ROOT/.venv/bin/python}"
@@ -68,7 +76,7 @@ CLOUDFLARED_TUNNEL_TOKEN="${CLOUDFLARED_TUNNEL_TOKEN:-${TUNNEL_TOKEN:-}}"
 [[ -d "$COMFY_DIR" ]] || die "ComfyUI not found at $COMFY_DIR."
 [[ -f "$COMFY_DIR/main.py" ]] || die "ComfyUI main.py not found in $COMFY_DIR. Set COMFY_DIR to the existing ComfyUI directory."
 if [[ -z "$COMFY_PYTHON" ]]; then
-  for candidate in "$COMFY_DIR/.venv/bin/python" "$COMFY_DIR/venv/bin/python"; do
+  for candidate in "$COMFY_DIR/.venv/bin/python" "$COMFY_DIR/venv/bin/python" /venv/main/bin/python; do
     if [[ -x "$candidate" ]]; then COMFY_PYTHON="$candidate"; break; fi
   done
   COMFY_PYTHON="${COMFY_PYTHON:-python3}"
@@ -83,7 +91,7 @@ if [[ -z "$ENV_APP_PYTHON" ]]; then
   sed -i "s|^APP_PYTHON=.*|APP_PYTHON=$APP_PYTHON|" "$ENV_FILE"
 fi
 if [[ -z "$ENV_JOSHBOX_MODELS" ]]; then
-  JOSHBOX_MODELS="$("$APP_PYTHON" - "$COMFY_DIR" "$ROOT/vast/model_catalog.json" <<'PY'
+  JOSHBOX_MODELS="$(python3 - "$COMFY_DIR" "$ROOT/vast/model_catalog.json" <<'PY'
 import json,sys
 from pathlib import Path
 root=Path(sys.argv[1])/'models'
@@ -96,6 +104,7 @@ PY
 )"
 fi
 if [[ -n "$JOSHBOX_MODELS" ]]; then
+  [[ "$JOSHBOX_MODELS" =~ ^(wan22_5b|wan22_14b|minimax_h3|ltx13b|hunyuan15)(,(wan22_5b|wan22_14b|minimax_h3|ltx13b|hunyuan15))*$ ]] || die "Invalid model selection."
   if grep -q '^JOSHBOX_MODELS=' "$ENV_FILE"; then
     sed -i "s|^JOSHBOX_MODELS=.*|JOSHBOX_MODELS=$JOSHBOX_MODELS|" "$ENV_FILE"
   else
@@ -166,23 +175,6 @@ done
 
 start_tunnel
 
-if [[ -z "$PUBLIC_URL" ]]; then
-  die 'Local wrapper is healthy. Set VIDEO_PROXY_URL to the existing protected tunnel URL and rerun to verify readiness.'
-fi
-
-command -v curl >/dev/null || die 'curl is required for tunnel verification.'
-deadline=$((SECONDS + ${HEALTH_TIMEOUT:-180}))
-until curl --fail --silent --show-error --max-time 5 "$PUBLIC_URL/healthz" >/dev/null; do
-  (( SECONDS < deadline )) || die "Tunnel health check timed out: $PUBLIC_URL/healthz"
-  sleep 2
-done
-
-[[ ${#VIDEO_PROXY_TOKEN} -ge 32 ]] || die 'VIDEO_PROXY_TOKEN must be set to verify /api/capabilities.'
 export VIDEO_PROXY_TOKEN
-until "$APP_PYTHON" "$ROOT/vast/verify_capabilities.py" "$PUBLIC_URL"; do
-  (( SECONDS < deadline )) || die "Capability check timed out or was not connected: $PUBLIC_URL/api/capabilities"
-  sleep 2
-done
-
-note "Verified $PUBLIC_URL/healthz and authenticated /api/capabilities."
-printf 'JoshBox Ready\n'
+"$APP_PYTHON" "$ROOT/vast/verify_capabilities.py" http://127.0.0.1:8080 "$JOSHBOX_MODELS" || die "Selected workflows are unavailable. Inspect Studio model requirements and reload the wrapper between jobs after changing workflows."
+note "Local capability check passed. Select Vast.ai in Studio to verify the protected connection."

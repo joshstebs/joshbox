@@ -1,6 +1,8 @@
-> **Vercel-native migration (preview build READY):** This branch builds with `next build`, verifies Cloudflare Access JWTs, uses the existing protected D1 data service, and stores media with private Vercel Blob. See [Vercel migration runbook](docs/VERCEL_NATIVE_MIGRATION.md). The mobile and GPU-control PRs are stacked dependencies; the preview is not yet a verified production release.
+> **Current hosting (2026-11-20):** JoshBox's production hostname `https://joshbox.syllabiq.ca` now routes to the protected Cloudflare `joshbox-studio` Worker, with D1 and private R2 storage. The `cloudflare/joshbox-migration` code was squash-merged in PR #22. Automatic Vercel deployments are disabled on `main`. The Vast.ai upstream is configured at `https://gpu.syllabiq.ca`, but Cloudflare showed **zero tunnel connectors** at the last live check; no GPU render was performed and an authenticated end-to-end browser test remains open. On an already running Vast.ai instance, use `bash scripts/vast-connect-check.sh` to start/verify only the existing tunnel after confirming local wrapper health. It does not start or rent a GPU, download models, or generate media. The original Vercel domain remains attached to the old project for rollback, but production DNS is on Cloudflare.
 
 # JoshBox — private AI video studio
+
+See [JoshBox V3 deployment, presets, and verification](docs/JOSHBOX_V3.md).
 
 The primary UI is now a dark, responsive single page written in vanilla HTML and JavaScript with Tailwind CSS via CDN. It is served at `/studio.html` on the existing private ChatGPT Site. The root redirects there after sign-in. The existing Sites server, D1 records, private R2 gallery, and authenticated media routes remain in place; the daily UI has no ComfyUI node graph.
 

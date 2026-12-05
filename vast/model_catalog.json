@@ -33,7 +33,8 @@
       "name": "Wan 2.2 14B",
       "env": "WAN14",
       "workflows": {
-        "quality": "wan22-14b-quality.json"
+        "quality": "wan22-14b-quality.json",
+        "fast": "wan22-14b-fast.json"
       },
       "assets": [
         {
@@ -60,6 +61,20 @@
           "size": 14294742832,
           "sha256": "5471a457b6ac404202a5fbe6c11595a3d5641fc766b00f38763f72303fffc21e"
         }
+      ],
+      "optional_assets": [
+        {
+          "path": "loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan-2.2/resolve/c068c8957dbc644d773ab161ea667e5f1554abd2/split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors",
+          "size": 1226977424,
+          "sha256": "d176c808d6fc461999b68e321efcb7501b20b8c3797523ed0df14f7d1deff11e"
+        },
+        {
+          "path": "loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan-2.2/resolve/c068c8957dbc644d773ab161ea667e5f1554abd2/split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors",
+          "size": 1226977424,
+          "sha256": "024f21de095bc8fad9809ded3e9e49a2e170dcf27075da8145ba7d60d8aab7f9"
+        }
       ]
     },
     "ltx13b": {
@@ -80,13 +95,6 @@
           "url": "https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/6af2a98e3f615bdfa612fbd85da93d1ed5f69ef5/t5xxl_fp16.safetensors",
           "size": 9787841024,
           "sha256": "6e480b09fae049a72d2a8c5fbccb8d3e92febeb233bbe9dfe7256958a9167635"
-        }
-      ],
-      "custom_nodes": [
-        {
-          "name": "ComfyUI-LTXVideo",
-          "url": "https://github.com/Lightricks/ComfyUI-LTXVideo.git",
-          "commit": "445e087a43b95b57ef765874b6787446ec72546c"
         }
       ]
     },

@@ -79,6 +79,7 @@
 /* The layout goes single-column below lg, so the thumb dock must exist there
    too: between 801-1023px there was previously no navigation at all. */
 @media(max-width:1023px){
+  html{scroll-padding-block-end:calc(85px + env(safe-area-inset-bottom))}
   .app-wrap{padding-bottom:calc(98px + env(safe-area-inset-bottom))}
   .mobile-dock{position:fixed;z-index:35;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;padding:9px max(12px,env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));background:#0b1423f5;border-top:1px solid #31465a;box-shadow:0 -12px 28px #040d1d88;backdrop-filter:blur(16px)}
   .mobile-dock a{min-height:48px;display:flex;flex-direction:column;gap:3px;align-items:center;justify-content:center;border:1px solid transparent;border-radius:10px;color:#c4d9e9;font-size:11px;font-weight:600;text-decoration:none}
@@ -88,10 +89,27 @@
   body:has(input:focus,textarea:focus,select:focus) .app-wrap{padding-bottom:calc(24px + env(safe-area-inset-bottom))}
 }
 
+.gpu-market>summary{cursor:pointer;min-height:46px;padding:12px 18px;font-weight:650}
+.gpu-offers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:10px;margin:12px 0}
+.gpu-offer{display:grid;gap:6px;align-content:start;padding:12px;border:1px solid #31465a;border-radius:10px;overflow-wrap:anywhere}
+.gpu-offer strong,.generation-cost strong{color:#d7f3f8;font-size:.92rem}
+.gpu-offer small{color:#a8bed0}
+.generation-cost{display:grid;gap:4px;margin:12px 0 16px}
+#cropStartOption,.prompt-builder .random-toggle{white-space:normal;min-height:44px;padding-bottom:0}
+#h3AudioFields{margin-top:12px}
+#h3AudioFields[hidden],#cropStartOption[hidden],.negative-details[hidden],#formatCurrentPrompt[hidden]{display:none}
+
 /* Landscape phones have ~390px of height; the empty preview ate the screen. */
 @media(max-height:480px){
   .empty-preview{height:180px}
   .video-stage{min-height:0}
   .intro{padding-top:12px;padding-bottom:12px}
   .studio-dialog{padding:16px}
+}
+
+/* ── Small-phone gallery and picker: single column under 480px ── */
+@media(max-width:480px){
+  .gallery{grid-template-columns:1fr}
+  .picker-images{grid-template-columns:1fr}
+  .picker-images button{height:auto;aspect-ratio:16/9;min-height:44px}
 }
