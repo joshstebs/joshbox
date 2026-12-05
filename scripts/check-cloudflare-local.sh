@@ -38,7 +38,7 @@ check_unsigned() {
   fi
 }
 
-for path in /api/studio /api/connection /api/instances /api/video/jobs/test /api/media/test/0; do
+for path in /api/studio /api/connection /api/gpu-quotes /api/instances /api/video/jobs/test /api/media/test/0; do
   check_unsigned GET "$path"
 done
 check_unsigned POST /api/generate
