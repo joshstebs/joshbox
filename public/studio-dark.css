@@ -106,3 +106,10 @@
   .intro{padding-top:12px;padding-bottom:12px}
   .studio-dialog{padding:16px}
 }
+
+/* ── Small-phone gallery and picker: single column under 480px ── */
+@media(max-width:480px){
+  .gallery{grid-template-columns:1fr}
+  .picker-images{grid-template-columns:1fr}
+  .picker-images button{height:auto;aspect-ratio:16/9;min-height:44px}
+}

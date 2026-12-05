@@ -90,9 +90,9 @@ test('quote, consent and verified H3 inputs work together', async ({ page }) => 
     page.locator('#generate').press('Enter'),
   ]);
   const body=submitted.postDataBuffer()?.toString() ?? '';
-  expect(body).toContain('name="end_image"');
-  expect(body).toContain('"model":"minimax_h3"');
-  expect(body).toContain('"width":1344,"height":768,"frames":124,"fps":24,"steps":20');
+  expect(body).toContain('name=\"end_image\"');
+  expect(body).toContain('\"model\":\"minimax_h3\"');
+  expect(body).toContain('\"width\":1344,\"height\":768,\"frames\":124,\"fps\":24,\"steps\":20');
   expect(body).toContain('integrated_multimodal_description');
 });
 
@@ -189,6 +189,23 @@ test('headings are not clipped at this width', async ({ page }) => {
   }
 });
 
+test('header and seed row stay inside the viewport at 320px', async ({ page }, testInfo) => {
+  const { width } = viewportOf(testInfo);
+  test.skip(width !== 320, '320px viewport only');
+  await page.goto('/studio.html');
+  const edges = await page.evaluate(() => {
+    const out: Record<string, number> = {};
+    for (const selector of ['.studio-header', '.seed-row']) {
+      const el = document.querySelector(selector);
+      if (el) out[selector] = el.getBoundingClientRect().right;
+    }
+    return { inner: window.innerWidth, out };
+  });
+  for (const [selector, right] of Object.entries(edges.out)) {
+    expect(right, selector).toBeLessThanOrEqual(edges.inner + 1);
+  }
+});
+
 // The server is the source of truth for what the buttons may do. These stubs
 // mirror the payloads GET /api/instances actually returns for the live VM.
 test('unmanaged provider keeps Start, Stop and Check disabled', async ({ page }) => {
@@ -201,14 +218,14 @@ test('unmanaged provider keeps Start, Stop and Check disabled', async ({ page })
 
 test('a terminated VM with a valid STOP cap enables Start only', async ({ page }) => {
   await stubInstanceState(page, {
-    provider: 'gcp', configured: true, name: 'joshbox-gcp-useast4', zone: 'us-east4-a',
-    machineType: 'g2-standard-16', status: 'TERMINATED', hourlyUsd: null,
+    provider: 'gcp', configured: true, name: 'joshbox-g4-spot', zone: 'us-central1-b',
+    machineType: 'g4-standard-48', status: 'TERMINATED', hourlyUsd: null,
     estimatedHourlyUsd: 0.72, estimatedCostUsd: 0,
     canStart: true, canStop: false, runtimeGuard: { configured: true, deadline: null },
   });
   await openWithProvider(page, 'gcp');
   await expect(page.locator('#instanceStatus')).toHaveText('TERMINATED');
-  await expect(page.locator('#instanceDescription')).toContainText('joshbox-gcp-useast4');
+  await expect(page.locator('#instanceDescription')).toContainText('joshbox-g4-spot');
   await expect(page.locator('#startInstance')).toBeEnabled();
   await expect(page.locator('#stopInstance')).toBeDisabled();
   await expect(page.locator('#instanceCost')).toContainText('≈$0.72/hr');
@@ -216,7 +233,7 @@ test('a terminated VM with a valid STOP cap enables Start only', async ({ page }
 
 test('a terminated VM whose cap exceeds the Studio budget keeps Start disabled', async ({ page }) => {
   await stubInstanceState(page, {
-    provider: 'gcp', configured: true, name: 'joshbox-gcp-useast4', status: 'TERMINATED',
+    provider: 'gcp', configured: true, name: 'joshbox-g4-spot', status: 'TERMINATED',
     canStart: false, canStop: false, runtimeGuard: { configured: false, deadline: null },
     startBlockedReason: 'Set a recurring Compute Engine STOP limit of 90 minutes or less before starting from Studio.',
   });
@@ -228,7 +245,7 @@ test('a terminated VM whose cap exceeds the Studio budget keeps Start disabled',
 
 test('a running VM enables Stop and shows the Cloud shutdown deadline', async ({ page }) => {
   await stubInstanceState(page, {
-    provider: 'gcp', configured: true, name: 'joshbox-gcp-useast4', status: 'RUNNING',
+    provider: 'gcp', configured: true, name: 'joshbox-g4-spot', status: 'RUNNING',
     estimatedHourlyUsd: 0.72, estimatedCostUsd: 0.14, elapsedMinutes: 12,
     canStart: false, canStop: true,
     runtimeGuard: { configured: true, deadline: '2026-11-15T02:00:00.000Z' },
