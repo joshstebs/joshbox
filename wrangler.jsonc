@@ -5,5 +5,26 @@
   "compatibility_date": "2026-05-15",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
-  "preview_urls": false
+  "preview_urls": false,
+  "vars": {
+    "CF_ACCESS_AUD": "1ed28173b3af4de64f4b2f77261971c150259a2e79fbb9a1e812ab3aea3351ae",
+    "CF_ACCESS_TEAM_DOMAIN": "https://polished-sky-fd22.cloudflareaccess.com",
+    "JOSHBOX_OWNER_EMAIL": "josh.stebs@gmail.com",
+    "JOSHBOX_PUBLIC_URL": "https://joshbox.syllabiq.ca",
+    "VAST_INSTANCE_ID": "61847127",
+    "JOSHBOX_RUNTIME_MODE": "metered"
+  },
+  "d1_databases": [
+    {
+      "binding": "MEDIA_BUDGET",
+      "database_name": "joshbox-media-budget",
+      "database_id": "c8b4b01e-0a81-47cd-9e9f-17f9a408ac56"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIA_BUCKET",
+      "bucket_name": "joshbox-private-media"
+    }
+  ]
 }
